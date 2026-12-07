@@ -68,6 +68,34 @@ export function previewFrameBounds(width, height, viewWidth, viewHeight) {
   };
 }
 
+export function cameraAimRegion(width, height) {
+  const side = Math.round(Math.min(width, height) * .76);
+  return { x: Math.floor((width - side) / 2), y: Math.floor((height - side) / 2), width: side, height: side };
+}
+
+export function previewRegionBounds(region, scanWidth, scanHeight, preview) {
+  const scaleX = preview.width / scanWidth;
+  const scaleY = preview.height / scanHeight;
+  return { left: preview.left + region.x * scaleX, top: preview.top + region.y * scaleY,
+    width: region.width * scaleX, height: region.height * scaleY };
+}
+
+export function createCameraSearch() {
+  let aimMisses = 0;
+  let fullChecks = 0;
+  return {
+    useFullFrame() { return aimMisses >= 2 || fullChecks > 0; },
+    observe(full, found, ambiguous) {
+      if (full) {
+        aimMisses = 0;
+        fullChecks = found || ambiguous ? 2 : Math.max(0, fullChecks - 1);
+      } else {
+        aimMisses = found || ambiguous ? 0 : aimMisses + 1;
+      }
+    },
+  };
+}
+
 export function watchVideoFrames(video) {
   let active = true;
   if (typeof video.requestVideoFrameCallback !== 'function') {

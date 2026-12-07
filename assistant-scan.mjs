@@ -1,15 +1,17 @@
 import { alignedCornerMotion, cardCornerPose, createCardMemory, createStableCardGate } from './assistant-scan-logic.mjs?v=48';
-import { cardRotation, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=52';
+import { cardRotation, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=54';
 import { cardIndexShapes } from './assistant-card-shapes.mjs?v=40';
 import { choosePacketFace } from './assistant-packet.mjs?v=42';
-import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=53';
-import { cameraScanSize, enableContinuousFocus, isFullHd, previewFrameBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=52';
+import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=54';
+import { cameraAimRegion, cameraScanSize, createCameraSearch, enableContinuousFocus, isFullHd,
+  previewFrameBounds, previewRegionBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=54';
 import { brightenCardShadows, cardFrameLuminance, sharpenCardFrame, sourceSuitContrast } from './assistant-detail.mjs?v=52';
 
 const $ = id => document.getElementById(id);
 const capture = $('assistant-frame');
 const preview = $('assistant-preview');
 const guide = $('assistant-scan-guide');
+const readGuide = $('assistant-read-guide');
 const cardResult = $('assistant-card-result');
 const lastRead = $('assistant-last-read');
 const scanArchive = createScanArchive();
@@ -36,6 +38,10 @@ let lastFrameAt;
 let unreadableSince;
 let firstFrameSeen;
 let videoSize;
+let previewBounds;
+let readRegion;
+let cameraSearch;
+let priorScope;
 let ownedFullscreen;
 let originalThemeColor;
 const stableCardGate = createStableCardGate({ maxMotion: 22, maxGap: 420, voteWindow: 900 });
@@ -330,10 +336,10 @@ function readAdjustedCorners(pixels, gray, mode) {
   return { ...readPacketCorners(corners, gray, pixels.width, pixels.height, mode), paper, mode };
 }
 
-export function scanCardFrame(frame, history) {
-  const { width, height } = frame;
+export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: frame.width, height: frame.height }) {
+  const { x, y, width, height } = region;
   const context = frame.getContext('2d', { willReadFrequently: true });
-  const pixels = context.getImageData(0, 0, width, height);
+  const pixels = context.getImageData(x, y, width, height);
   const previous = history.get(width);
   let gray, paper, read, detail, attempted;
   if (previous?.mode) {
@@ -364,12 +370,25 @@ export function scanCardFrame(frame, history) {
   }
   const { best, ambiguous, candidates } = read;
   const pose = best ? cardCornerPose(best.corner) : undefined;
+  let bounds;
+  if (best) {
+    const { rank, suit, rotation: { cos, sin } } = best.corner;
+    const left = Math.min(rank.x, suit.x) - 4, right = Math.max(rank.right, suit.right) + 5;
+    const top = rank.y - 4, bottom = suit.bottom + 5;
+    const points = [[left, top], [left, bottom], [right, top], [right, bottom]];
+    const xs = points.map(([u, v]) => u * cos - v * sin + x);
+    const ys = points.map(([u, v]) => u * sin + v * cos + y);
+    const xMin = Math.max(0, Math.min(...xs)), yMin = Math.max(0, Math.min(...ys));
+    bounds = { x: xMin, y: yMin, width: Math.min(frame.width, Math.max(...xs)) - xMin,
+      height: Math.min(frame.height, Math.max(...ys)) - yMin };
+  }
   if (best) history.set(width, { gray, pose, mode: read.mode, card: best.card, attempted });
   else history.set(width, { gray: ambiguous || !paper ? undefined : previous?.gray, pose: previous?.pose, attempted });
   return {
     card: best?.card ?? null,
     pose,
-    motion: pose ? alignedCornerMotion(previous?.gray, gray, frame, previous?.pose, pose) : 0,
+    motion: pose ? alignedCornerMotion(previous?.gray, gray, region, previous?.pose, pose) : 0,
+    bounds,
     paper,
     ambiguous,
     corners: read.corners,
@@ -386,21 +405,29 @@ function updateStatus(vi, en) {
   if (status.textContent !== message) status.textContent = message;
 }
 
-function renderCard(now, confirmed = null) {
+function renderCard(now, confirmed = null, bounds = null) {
   if (confirmed) cardMemory.remember(confirmed, now);
   const card = cardMemory.read(now);
   const name = card ? card.rank + suitSymbols[card.suit] : '';
   if (cardResult.textContent !== name) cardResult.textContent = name;
   lastRead.hidden = Boolean(confirmed || !card);
-  guide.classList.toggle('recognized', Boolean(confirmed));
+  readRegion = confirmed ? bounds : null;
+  drawGuide(readGuide, readRegion);
+}
+
+function drawGuide(element, region) {
+  element.hidden = !region || !previewBounds;
+  if (element.hidden) return;
+  const box = previewRegionBounds(region, capture.width, capture.height, previewBounds);
+  for (const [name, value] of Object.entries(box)) element.style[name] = `${value}px`;
 }
 
 function updateGuide() {
   const { width, height } = preview.getBoundingClientRect();
   if (!videoSize || !width || !height) return;
-  const box = previewFrameBounds(videoSize.width, videoSize.height, width, height);
-  for (const [name, value] of Object.entries(box)) guide.style[name] = `${value}px`;
-  guide.hidden = false;
+  previewBounds = previewFrameBounds(videoSize.width, videoSize.height, width, height);
+  drawGuide(guide, videoSize.aim);
+  drawGuide(readGuide, readRegion);
 }
 
 async function requestWakeLock(session) {
@@ -446,6 +473,7 @@ function stopTracks(reason) {
   renderCard(performance.now());
   previousScanPixels.clear();
   videoSize = undefined;
+  previewBounds = undefined;
   guide.hidden = true;
   document.body.classList.remove('assistant-scanning');
   if (originalThemeColor !== undefined) document.querySelector('meta[name="theme-color"]').content = originalThemeColor;
@@ -584,7 +612,8 @@ async function start() {
 }
 
 function scanPhase(phase, details = {}) {
-  const key = phase + (details.card ?? '');
+  const group = phase === 'no-index' || phase === 'unreadable-index' ? 'unreadable' : phase;
+  const key = group + (details.card ?? '');
   if (key === phaseKey) return;
   phaseKey = key;
   scanLog?.event('scan.phase', { phase, ...details });
@@ -599,15 +628,18 @@ function scanLoop() {
     const { videoWidth: width, videoHeight: height } = video;
     if (videoSize?.width !== width || videoSize?.height !== height) {
       const { scanWidth, scanHeight } = cameraScanSize(width, height);
+      const aim = cameraAimRegion(scanWidth, scanHeight);
       scanLog?.event(firstFrameSeen ? 'video.resized' : 'video.first-frame', {
-        width, height, scanWidth, scanHeight, region: { x: 0, y: 0, width, height },
+        width, height, scanWidth, scanHeight, region: { x: 0, y: 0, width, height }, aim,
       });
       firstFrameSeen = true;
       if (!isFullHd(width, height)) {
         cameraError(runNumber, 'video-frame', { name: 'CameraBelowFullHd' });
         return;
       }
-      videoSize = { width, height };
+      videoSize = { width, height, aim };
+      cameraSearch = createCameraSearch();
+      priorScope = undefined;
       capture.width = scanWidth;
       capture.height = scanHeight;
       updateGuide();
@@ -618,14 +650,23 @@ function scanLoop() {
     try {
       const ctx = capture.getContext('2d', { willReadFrequently: true });
       ctx.drawImage(video, 0, 0, capture.width, capture.height);
-      const { card: found, pose, motion, paper, ambiguous, corners, candidates, adjustment, partial, contrast } = scanCardFrame(capture, previousScanPixels);
+      const full = cameraSearch.useFullFrame();
+      const scope = full ? 'full' : 'aim';
+      if (scope !== priorScope) {
+        stableCardGate.reset();
+        priorScope = scope;
+      }
+      const { card: found, pose, motion, paper, ambiguous, corners, candidates, adjustment, partial, contrast, bounds } =
+        scanCardFrame(capture, previousScanPixels, full ? undefined : videoSize.aim);
+      cameraSearch.observe(full, found, ambiguous);
       const accepted = stableCardGate.update(found, motion, now, { pose, allowMiss: paper && !ambiguous });
-      renderCard(now, accepted);
+      renderCard(now, accepted, bounds);
       if (found || ambiguous || !paper) unreadableSince = undefined;
       else unreadableSince ??= now;
       const phase = accepted ? 'recognized' : ambiguous ? 'overlap' :
         !paper ? 'no-paper' : found ? 'settling' : !corners ? 'no-index' : 'unreadable-index';
-      scanPhase(phase, { corners, candidates, card: accepted ? accepted.rank + accepted.suit : undefined,
+      scanPhase(phase, { scope, corners, candidates, card: accepted ? accepted.rank + accepted.suit : undefined,
+        indexRegion: accepted && bounds ? Object.fromEntries(Object.entries(bounds).map(([key, value]) => [key, Math.round(value)])) : undefined,
         adjustment, partial: partial || undefined, contrast: contrast == null ? undefined : Math.round(contrast * 100),
         motion: found ? (Number.isFinite(motion) ? Math.round(motion) : 'new-or-shifted') : undefined });
       scanLog?.frame(phase, performance.now() - now);

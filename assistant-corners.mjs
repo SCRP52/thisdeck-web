@@ -70,7 +70,7 @@ export function projectGlyph(glyph, frameWidth, { cos, sin }) {
   if (sin === 0 && cos === 1 && !glyph.parts) return glyph;
   let x = Infinity, y = Infinity, right = -Infinity, bottom = -Infinity;
   for (const part of glyph.parts ?? [glyph]) {
-    for (const i of part.pixels) {
+    for (const i of part.outline ?? part.pixels) {
       const sourceX = i % frameWidth, sourceY = (i / frameWidth) | 0;
       const viewX = Math.round(sourceX * cos + sourceY * sin);
       const viewY = Math.round(-sourceX * sin + sourceY * cos);
@@ -81,6 +81,24 @@ export function projectGlyph(glyph, frameWidth, { cos, sin }) {
     }
   }
   return { ...glyph, x, y, right, bottom, w: right - x + 1, h: bottom - y + 1 };
+}
+
+// A rotation's extremes on each source row can only be at either end of the ink.
+function projectionOutline(pixels, width, top, height) {
+  const first = new Int32Array(height).fill(-1);
+  const last = first.slice();
+  for (const pixel of pixels) {
+    const row = Math.floor(pixel / width) - top;
+    if (first[row] < 0 || pixel < first[row]) first[row] = pixel;
+    if (pixel > last[row]) last[row] = pixel;
+  }
+  const outline = [];
+  for (let row = 0; row < height; row++) {
+    if (first[row] < 0) continue;
+    outline.push(first[row]);
+    if (last[row] !== first[row]) outline.push(last[row]);
+  }
+  return outline;
 }
 
 function findUprightCorners(glyphs, paper, gray, width, height, rotation) {
@@ -250,5 +268,7 @@ function findGlyphs(ink, red, width, height) {
     result.push({ id: start, x: left, y: top, right, bottom, w, h, red: redCount > tail * .35, pixels: queue.slice(0, tail) });
   }
   // Busy backgrounds can contain hundreds of small components. Keep the clearest sizes first.
-  return result.sort((a, b) => Math.max(b.w, b.h) - Math.max(a.w, a.h)).slice(0, 80);
+  const selected = result.sort((a, b) => Math.max(b.w, b.h) - Math.max(a.w, a.h)).slice(0, 80);
+  for (const glyph of selected) glyph.outline = projectionOutline(glyph.pixels, width, glyph.y, glyph.h);
+  return selected;
 }
