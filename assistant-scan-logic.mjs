@@ -65,7 +65,7 @@ export function createStableCardGate({ maxMotion = 7, minFrames = 3, minDuration
   }
 
   return {
-    update(card, motion, now, { pose, allowMiss = false } = {}) {
+    update(card, motion, now, { pose, allowMiss = false, strong = false } = {}) {
       if (!card) {
         if (allowMiss && votes.length && !missed && now - lastSeen <= maxGap) {
           missed = true;
@@ -81,11 +81,14 @@ export function createStableCardGate({ maxMotion = 7, minFrames = 3, minDuration
       while (votes.length && now - votes[0].at > voteWindow) votes.shift();
       if (!votes.length) origin = pose;
       lastSeen = now;
+      const previous = votes.at(-1);
+      const quick = !missed && strong && previous?.strong && motion <= 8 && now - previous.at >= 35 &&
+        votes.every(vote => vote.key === key);
       missed = false;
-      votes.push({ key, at: now });
+      votes.push({ key, at: now, strong });
       const matching = votes.filter(vote => vote.key === key);
-      if (matching.length < minFrames || matching.length * 2 <= votes.length ||
-          now - matching[0].at < minDuration) return null;
+      if (!quick && (matching.length < minFrames || matching.length * 2 <= votes.length ||
+          now - matching[0].at < minDuration)) return null;
       settled = true;
       return card;
     },

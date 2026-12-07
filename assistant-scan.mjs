@@ -1,10 +1,10 @@
-import { alignedCornerMotion, cardCornerPose, createCardMemory, createStableCardGate } from './assistant-scan-logic.mjs?v=48';
+import { alignedCornerMotion, cardCornerPose, createCardMemory, createStableCardGate } from './assistant-scan-logic.mjs?v=55';
 import { cardRotation, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=54';
 import { cardIndexShapes } from './assistant-card-shapes.mjs?v=40';
 import { choosePacketFace } from './assistant-packet.mjs?v=42';
-import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=54';
-import { cameraAimRegion, cameraScanSize, createCameraSearch, enableContinuousFocus, isFullHd,
-  previewFrameBounds, previewRegionBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=54';
+import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=55';
+import { cameraAimRegion, cameraContentRegion, cameraScanSize, createCameraSearch, enableContinuousFocus, isFullHd,
+  previewFrameBounds, previewRegionBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=55';
 import { brightenCardShadows, cardFrameLuminance, sharpenCardFrame, sourceSuitContrast } from './assistant-detail.mjs?v=52';
 
 const $ = id => document.getElementById(id);
@@ -16,6 +16,7 @@ const cardResult = $('assistant-card-result');
 const lastRead = $('assistant-last-read');
 const scanArchive = createScanArchive();
 const ocrCrop = document.createElement('canvas');
+const cameraProbe = document.createElement('canvas');
 ocrCrop.width = 32;
 ocrCrop.height = 40;
 
@@ -38,6 +39,7 @@ let lastFrameAt;
 let unreadableSince;
 let firstFrameSeen;
 let videoSize;
+let nextContentCheck;
 let previewBounds;
 let readRegion;
 let cameraSearch;
@@ -48,6 +50,7 @@ const stableCardGate = createStableCardGate({ maxMotion: 22, maxGap: 420, voteWi
 const cardMemory = createCardMemory();
 const scanIntervalMs = 55;
 const recoveryPasses = ['lighting', 'sharpness', 'lighting+sharpness'];
+const recoverVisibleCorner = ['lighting', 'lighting+sharpness', 'sharpness'];
 let cameraFrames;
 let scanning = false;
 const previousScanPixels = new Map();
@@ -252,10 +255,10 @@ function readRank(mask, glyph) {
   // A pip from the main artwork can sit directly over another pip in the same suit.
   // Compare the first shape against both alphabets before treating it as a rank.
   const [pip] = matchShapes(mask, suitCanvases, suits);
-  return pip.score > Math.max(.66, best.score + .055) ? null : best;
+  return pip.score > Math.max(.66, best.score + .055) ? null : { ...best, gap };
 }
 
-function readSuit(mask, rank, suit) {
+function readSuit(mask, rank, suit, supported) {
   // Rank and suit shapes can remain clear even when white balance changes the perceived ink color.
   const matches = matchShapes(mask, suitCanvases, suits);
   const [best, next] = matches;
@@ -265,13 +268,17 @@ function readSuit(mask, rank, suit) {
   const clubDiamond = (best.label === 'C' && next.label === 'D') || (best.label === 'D' && next.label === 'C');
   if (sameInk && redSuit(best.label) !== suit.red) return null;
   const minGap = clubDiamond ? .047 : sameInk && redSuit(next.label) !== suit.red ? .019 : .028;
-  return best.score >= .59 && gap >= minGap ? best : null;
+  if (best.score >= .59 && gap >= minGap) return best;
+  if (supported && sameInk && redSuit(next.label) === suit.red && best.score >= .80 && gap >= .020) {
+    return { ...best, needsRankEvidence: true };
+  }
+  return null;
 }
 
-function readCornerView(width, { rank, suit, rotation, leftEdge, rightEdge, upperEdge, partial }) {
+function readCornerView(width, { rank, suit, rotation, leftEdge, rightEdge, upperEdge, partial }, supported) {
   const sideEdge = Math.min(leftEdge, rightEdge);
   if (Math.min(sideEdge, upperEdge) > .5) return null;
-  const bestSuit = readSuit(glyphMask(width, suit, rotation, false), rank, suit);
+  const bestSuit = readSuit(glyphMask(width, suit, rotation, false), rank, suit, supported);
   if (!bestSuit) return null;
 
   // Near a distinct left or right card edge, we know which way the index was printed.
@@ -289,13 +296,16 @@ function readCornerView(width, { rank, suit, rotation, leftEdge, rightEdge, uppe
     mirrored = even ? null : bestRank === flipped;
   }
   if (!bestRank) return null;
+  const rankEvidence = supported && bestRank.score >= .60 && bestRank.gap >= .12;
+  if (bestSuit.needsRankEvidence && !rankEvidence) return null;
   if (partial && (bestRank.score < .74 || bestSuit.score < .74)) return null;
   if ((sideEdge > .4 || (upperEdge > .6 && sideEdge > .15)) && (bestRank.score < .78 || bestSuit.score < .78)) return null;
-  return { rank: bestRank.label, suit: bestSuit.label, score: (bestRank.score + bestSuit.score) / 2, suitScore: bestSuit.score, mirrored };
+  return { rank: bestRank.label, suit: bestSuit.label, score: (bestRank.score + bestSuit.score) / 2,
+    suitScore: bestSuit.score, mirrored, supported: rankEvidence && bestSuit.score >= .80 };
 }
 
-function readCorner(width, corner) {
-  const primary = readCornerView(width, corner);
+function readCorner(width, corner, supported) {
+  const primary = readCornerView(width, corner, supported);
   const { rank, suit, rotation } = corner;
   const dx = (rank.x + rank.right - suit.x - suit.right) / 2;
   const dy = (suit.y + suit.bottom - rank.y - rank.bottom) / 2;
@@ -307,7 +317,7 @@ function readCorner(width, corner) {
     ...corner, rotation: straightened,
     rank: projectGlyph(rank, width, straightened),
     suit: projectGlyph(suit, width, straightened),
-  });
+  }, supported);
   if (!primary || !alternate) return primary ?? alternate;
   const same = primary.rank === alternate.rank && primary.suit === alternate.suit;
   if (!same && Math.abs(primary.score - alternate.score) < .075) return null;
@@ -317,10 +327,13 @@ function readCorner(width, corner) {
 function readPacketCorners(corners, gray, width, height, mode) {
   const reads = [];
   for (const corner of corners) {
-    const card = readCorner(width, corner);
-    if (!card || (mode && Math.min(card.score, card.suitScore) < .72)) continue;
     const contrast = mode ? sourceSuitContrast(gray, width, height, corner) : null;
     if (contrast !== null && contrast < (mode === 'sharpness' ? .45 : .32)) continue;
+    // On a well-defined card corner, contrast and a clear rank can corroborate closely scored suits.
+    const supported = contrast >= .65 && !corner.partial && Math.min(corner.leftEdge, corner.rightEdge) <= .12 &&
+      corner.upperEdge <= .55 && sourceSuitContrast(gray, width, height, { suit: corner.rank, rotation: corner.rotation }) >= .60;
+    const card = readCorner(width, corner, supported);
+    if (!card || (mode && Math.min(card.score, card.suitScore) < (card.supported ? .70 : .72))) continue;
     const score = corner.quality + card.score * .45;
     reads.push({ card, corner: { ...corner, mirrored: card.mirrored }, score, contrast });
   }
@@ -341,6 +354,7 @@ export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: fram
   const context = frame.getContext('2d', { willReadFrequently: true });
   const pixels = context.getImageData(x, y, width, height);
   const previous = history.get(width);
+  let recoveryOrder = previous?.recoveryOrder ?? recoveryPasses;
   let gray, paper, read, detail, attempted;
   if (previous?.mode) {
     // Continue the adjustment that just read the same physical corner.
@@ -360,8 +374,8 @@ export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: fram
     if (!read.best && !read.ambiguous) {
       if (!attempted) {
         // Alternate the recovery passes so each frame gets at most one extra search.
-        const next = recoveryPasses.indexOf(previous?.attempted) + 1;
-        attempted = recoveryPasses[next % recoveryPasses.length];
+        const next = recoveryOrder.indexOf(previous?.attempted) + 1;
+        attempted = recoveryOrder[next % recoveryOrder.length];
         detail = readAdjustedCorners(pixels, gray, attempted);
       }
       paper ||= Boolean(detail?.paper);
@@ -369,6 +383,7 @@ export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: fram
     }
   }
   const { best, ambiguous, candidates } = read;
+  if (attempted === 'lighting') recoveryOrder = detail?.corners ? recoverVisibleCorner : recoveryPasses;
   const pose = best ? cardCornerPose(best.corner) : undefined;
   let bounds;
   if (best) {
@@ -382,13 +397,16 @@ export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: fram
     bounds = { x: xMin, y: yMin, width: Math.min(frame.width, Math.max(...xs)) - xMin,
       height: Math.min(frame.height, Math.max(...ys)) - yMin };
   }
-  if (best) history.set(width, { gray, pose, mode: read.mode, card: best.card, attempted });
-  else history.set(width, { gray: ambiguous || !paper ? undefined : previous?.gray, pose: previous?.pose, attempted });
+  if (best) history.set(width, { gray, pose, mode: read.mode, card: best.card, attempted, recoveryOrder });
+  else history.set(width, { gray: ambiguous || !paper ? undefined : previous?.gray, pose: previous?.pose, attempted, recoveryOrder });
   return {
     card: best?.card ?? null,
     pose,
     motion: pose ? alignedCornerMotion(previous?.gray, gray, region, previous?.pose, pose) : 0,
     bounds,
+    strong: Boolean(best && !read.mode && !best.corner.partial && candidates === 1 && best.card.score >= .85 &&
+      best.card.suitScore >= .82 && best.card.score * 2 - best.card.suitScore >= .82 &&
+      sourceSuitContrast(gray, width, height, best.corner) >= .55),
     paper,
     ambiguous,
     corners: read.corners,
@@ -425,9 +443,25 @@ function drawGuide(element, region) {
 function updateGuide() {
   const { width, height } = preview.getBoundingClientRect();
   if (!videoSize || !width || !height) return;
-  previewBounds = previewFrameBounds(videoSize.width, videoSize.height, width, height);
+  const video = previewFrameBounds(videoSize.width, videoSize.height, width, height);
+  previewBounds = previewRegionBounds(videoSize.region, videoSize.width, videoSize.height, video);
   drawGuide(guide, videoSize.aim);
   drawGuide(readGuide, readRegion);
+}
+
+function contentFromVideo(video, width, height) {
+  let region;
+  try {
+    const scale = 96 / Math.max(width, height);
+    cameraProbe.width = Math.round(width * scale);
+    cameraProbe.height = Math.round(height * scale);
+    const ctx = cameraProbe.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(video, 0, 0, cameraProbe.width, cameraProbe.height);
+    region = cameraContentRegion(ctx.getImageData(0, 0, cameraProbe.width, cameraProbe.height));
+  } catch { /* Decode may be transitioning to the next camera format. */ }
+  if (!region) return { x: 0, y: 0, width, height };
+  return { x: Math.round(region.x * width / cameraProbe.width), y: Math.round(region.y * height / cameraProbe.height),
+    width: Math.floor(region.width * width / cameraProbe.width), height: Math.floor(region.height * height / cameraProbe.height) };
 }
 
 async function requestWakeLock(session) {
@@ -626,40 +660,50 @@ function scanLoop() {
   if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0 && video.videoHeight > 0 && cameraFrames?.consume()) {
     lastFrameAt = now;
     const { videoWidth: width, videoHeight: height } = video;
-    if (videoSize?.width !== width || videoSize?.height !== height) {
-      const { scanWidth, scanHeight } = cameraScanSize(width, height);
-      const aim = cameraAimRegion(scanWidth, scanHeight);
-      scanLog?.event(firstFrameSeen ? 'video.resized' : 'video.first-frame', {
-        width, height, scanWidth, scanHeight, region: { x: 0, y: 0, width, height }, aim,
-      });
-      firstFrameSeen = true;
-      if (!isFullHd(width, height)) {
+    const resized = videoSize?.width !== width || videoSize?.height !== height;
+    if (resized || now >= nextContentCheck) {
+      if (resized && !isFullHd(width, height)) {
+        scanLog?.event(firstFrameSeen ? 'video.resized' : 'video.first-frame', { width, height });
+        firstFrameSeen = true;
         cameraError(runNumber, 'video-frame', { name: 'CameraBelowFullHd' });
         return;
       }
-      videoSize = { width, height, aim };
-      cameraSearch = createCameraSearch();
-      priorScope = undefined;
-      capture.width = scanWidth;
-      capture.height = scanHeight;
-      updateGuide();
-      previousScanPixels.clear();
-      stableCardGate.reset();
-      unreadableSince = undefined;
+      nextContentCheck = now + 700;
+      const region = contentFromVideo(video, width, height);
+      const changed = resized || Object.keys(region).some(key => Math.abs(region[key] - videoSize.region[key]) > 12);
+      if (changed) {
+        const { scanWidth, scanHeight } = cameraScanSize(region.width, region.height);
+        const aim = cameraAimRegion(scanWidth, scanHeight);
+        scanLog?.event(!firstFrameSeen ? 'video.first-frame' : resized ? 'video.resized' : 'video.content-region', {
+          width, height, scanWidth, scanHeight, region, aim,
+        });
+        firstFrameSeen = true;
+        videoSize = { width, height, aim, region };
+        cameraSearch = createCameraSearch();
+        priorScope = undefined;
+        capture.width = scanWidth;
+        capture.height = scanHeight;
+        readRegion = null;
+        updateGuide();
+        previousScanPixels.clear();
+        stableCardGate.reset();
+        unreadableSince = undefined;
+      }
     }
     try {
       const ctx = capture.getContext('2d', { willReadFrequently: true });
-      ctx.drawImage(video, 0, 0, capture.width, capture.height);
+      const frame = videoSize.region;
+      ctx.drawImage(video, frame.x, frame.y, frame.width, frame.height, 0, 0, capture.width, capture.height);
       const full = cameraSearch.useFullFrame();
       const scope = full ? 'full' : 'aim';
       if (scope !== priorScope) {
         stableCardGate.reset();
         priorScope = scope;
       }
-      const { card: found, pose, motion, paper, ambiguous, corners, candidates, adjustment, partial, contrast, bounds } =
+      const { card: found, pose, motion, paper, ambiguous, corners, candidates, adjustment, partial, contrast, bounds, strong } =
         scanCardFrame(capture, previousScanPixels, full ? undefined : videoSize.aim);
       cameraSearch.observe(full, found, ambiguous);
-      const accepted = stableCardGate.update(found, motion, now, { pose, allowMiss: paper && !ambiguous });
+      const accepted = stableCardGate.update(found, motion, now, { pose, strong, allowMiss: paper && !ambiguous });
       renderCard(now, accepted, bounds);
       if (found || ambiguous || !paper) unreadableSince = undefined;
       else unreadableSince ??= now;
@@ -672,9 +716,8 @@ function scanLoop() {
       scanLog?.frame(phase, performance.now() - now);
       if (accepted) updateStatus('Đã nhận diện', 'Card recognized');
       else if (ambiguous) updateStatus('Ép vuông bộ bài để lộ một góc', 'Square the deck so only one corner is visible');
-      else if (found) updateStatus('Giữ lá bài yên khoảng 0,2 giây', 'Hold the card still for about 0.2 seconds');
-      else if (now - unreadableSince >= 650) updateStatus('Nếu ảnh mờ, lùi lá ra một chút để lấy nét',
-        'If the card is blurry, move it back a little to bring it into focus');
+      else if (found) updateStatus('Đang xác nhận lá bài', 'Confirming the card');
+      else if (now - unreadableSince >= 650) updateStatus('Chưa đọc được hạng và chất', 'Could not read the rank and suit yet');
       else updateStatus('Đưa góc có số và chất vào khung', 'Place the rank and suit corner inside the box');
     } catch (error) {
       renderCard(now);

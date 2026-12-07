@@ -58,6 +58,32 @@ export function cameraScanSize(width, height) {
   };
 }
 
+// Some virtual cameras send portrait video inside a landscape frame, or vice versa.
+export function cameraContentRegion({ data, width, height }) {
+  const columns = width >= height;
+  const length = columns ? width : height;
+  const cross = columns ? height : width;
+  let start = 0, end = length - 1;
+  const limit = Math.floor(length * .40);
+  const dark = line => {
+    let visible = 0;
+    for (let cell = 0; cell < cross; cell++) {
+      const pixel = (columns ? cell * width + line : line * width + cell) * 4;
+      if (Math.max(data[pixel], data[pixel + 1], data[pixel + 2]) > 18 && ++visible > cross * .025) return false;
+    }
+    return true;
+  };
+  while (start < limit && dark(start)) start++;
+  while (end >= length - limit && dark(end)) end--;
+  const trailing = length - 1 - end;
+  if (Math.min(start, trailing) < length * .10 || Math.max(start, trailing) >= limit ||
+      Math.abs(start - trailing) > length * .08) return null;
+  // Require a scene on both sides of the center before excluding the outer padding.
+  const active = end - start + 1;
+  if (dark(start + Math.floor(active * .2)) || dark(start + Math.floor(active * .8))) return null;
+  return columns ? { x: start, y: 0, width: active, height } : { x: 0, y: start, width, height: active };
+}
+
 export function previewFrameBounds(width, height, viewWidth, viewHeight) {
   const scale = Math.min(viewWidth / width, viewHeight / height);
   return {
