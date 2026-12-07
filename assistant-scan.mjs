@@ -2,7 +2,7 @@ import { alignedCornerMotion, cardCornerPose, createCardMemory, createStableCard
 import { cardRotation, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=52';
 import { cardIndexShapes } from './assistant-card-shapes.mjs?v=40';
 import { choosePacketFace } from './assistant-packet.mjs?v=42';
-import { createScanLog } from './assistant-diagnostics.mjs?v=52';
+import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=53';
 import { cameraScanSize, enableContinuousFocus, isFullHd, previewFrameBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=52';
 import { brightenCardShadows, cardFrameLuminance, sharpenCardFrame, sourceSuitContrast } from './assistant-detail.mjs?v=52';
 
@@ -12,6 +12,7 @@ const preview = $('assistant-preview');
 const guide = $('assistant-scan-guide');
 const cardResult = $('assistant-card-result');
 const lastRead = $('assistant-last-read');
+const scanArchive = createScanArchive();
 const ocrCrop = document.createElement('canvas');
 ocrCrop.width = 32;
 ocrCrop.height = 40;
@@ -431,6 +432,7 @@ function stopTracks(reason) {
   cameraFrames = undefined;
   scanLog?.flush();
   scanLog?.event('session.stop', { reason, receivedFrames: firstFrameSeen });
+  scanLog?.checkpoint(true);
   if (stream) for (const track of stream.getTracks()) track.stop();
   stream = undefined;
   $('assistant-video').srcObject = null;
@@ -451,7 +453,7 @@ function stopTracks(reason) {
   $('assistant-live').hidden = true;
   $('assistant-setup').hidden = false;
   $('assistant-start').disabled = false;
-  $('assistant-log-download').disabled = !scanLog;
+  refreshLogOptions(scanLog?.id);
 }
 
 function enterFullscreen(session, orientation) {
@@ -504,7 +506,7 @@ async function start() {
   const session = ++runNumber;
   const orientation = $('assistant-orientation').value;
   const video = $('assistant-video');
-  scanLog = createScanLog();
+  scanLog = createScanLog({ archive: scanArchive });
   scanLog.event('session.start', {
     orientation,
     minimumResolution: '1920 × 1080',
@@ -513,6 +515,7 @@ async function start() {
     viewport: [window.innerWidth, window.innerHeight],
     frameCallback: typeof video.requestVideoFrameCallback === 'function',
   });
+  scanLog.checkpoint(true);
   scanning = true;
   phaseKey = '';
   unreadableSince = undefined;
@@ -539,6 +542,7 @@ async function start() {
     pendingPermissionTimer = setTimeout(() => {
       if (session !== runNumber || stream) return;
       scanLog.event('camera.waiting-permission');
+      scanLog.checkpoint(true);
       updateStatus('Đang chờ quyền dùng camera', 'Waiting for camera permission');
     }, 6500);
     const input = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'user' } } });
@@ -647,16 +651,33 @@ function scanLoop() {
   } else if (cardResult.textContent && !cardMemory.read(now)) {
     renderCard(now);
   }
+  scanLog?.checkpoint();
   frameTimer = setTimeout(scanLoop, Math.max(0, scanIntervalMs - (performance.now() - now)));
 }
 
+function refreshLogOptions(preferred = $('assistant-log-session').value) {
+  const select = $('assistant-log-session');
+  const saved = scanArchive.list();
+  const current = scanLog?.id;
+  const sessions = current && !saved.includes(current) ? [current, ...saved] : saved;
+  $('assistant-log-storage-error').hidden = !current || saved.includes(current);
+  $('assistant-log-session-field').hidden = sessions.length < 2;
+  select.replaceChildren(...sessions.map(id => {
+    const date = new Date(id.slice(0, 24));
+    return new Option(date.toLocaleString(document.documentElement.lang), id);
+  }));
+  if (sessions.includes(preferred)) select.value = preferred;
+  $('assistant-log-download').disabled = !sessions.length;
+}
+
 function downloadLog() {
-  if (!scanLog) return;
-  const contents = scanLog.serialize();
+  const id = $('assistant-log-session').value;
+  const contents = scanLog && scanLog.id === id ? scanLog.serialize() : scanArchive.read(id);
+  if (!contents) { refreshLogOptions(); return; }
   const url = URL.createObjectURL(new Blob([contents], { type: 'application/json' }));
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'thisdeck-assistant-log-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
+  link.download = 'thisdeck-assistant-log-' + id.slice(0, 24).replace(/[:.]/g, '-') + '.json';
   document.body.append(link);
   link.click();
   link.remove();
@@ -666,6 +687,8 @@ function downloadLog() {
 $('assistant-start').addEventListener('click', start);
 $('assistant-stop').addEventListener('click', () => stopTracks('user'));
 $('assistant-log-download')?.addEventListener('click', downloadLog);
+$('assistant-log-panel')?.addEventListener('toggle', () => refreshLogOptions());
+if ($('assistant-log-session')) refreshLogOptions();
 new ResizeObserver(updateGuide).observe(preview);
 document.addEventListener('fullscreenchange', () => {
   if (!scanning || document.fullscreenElement || !ownedFullscreen) return;
@@ -676,6 +699,7 @@ document.addEventListener('fullscreenchange', () => {
 document.addEventListener('visibilitychange', () => {
   if (!scanning) return;
   scanLog?.event('screen.visibility', { state: document.visibilityState });
+  if (document.visibilityState === 'hidden') scanLog?.checkpoint(true);
   if (document.visibilityState === 'visible' && stream) void requestWakeLock(runNumber);
 });
 window.addEventListener('hashchange', () => { if (!location.hash.startsWith('#assistant')) stopTracks('navigation'); });

@@ -1,8 +1,39 @@
-export const assistantBuild = '52';
+export const assistantBuild = '53';
+const archivePrefix = 'thisdeck-assistant-scan-v1:';
+export const savedScanLimit = 5;
 const startupEvents = new Set(['session.start', 'camera.opened', 'camera.focus', 'video.first-frame']);
 
-export function createScanLog({ now = () => Date.now(), maxEntries = 220 } = {}) {
+export function createScanArchive(storage = () => localStorage) {
+  function keys(store) {
+    return Array.from({ length: store.length }, (_, index) => store.key(index))
+      .filter(key => key?.startsWith(archivePrefix)).sort().reverse();
+  }
+
+  return {
+    save(id, contents) {
+      try {
+        const store = storage();
+        store.setItem(archivePrefix + id, contents);
+        for (const stale of keys(store).slice(savedScanLimit)) store.removeItem(stale);
+        return true;
+      } catch { return false; }
+    },
+    list() {
+      try {
+        return keys(storage()).slice(0, savedScanLimit).map(key => key.slice(archivePrefix.length));
+      } catch { return []; }
+    },
+    read(id) {
+      try { return storage().getItem(archivePrefix + id); } catch { return null; }
+    },
+  };
+}
+
+export function createScanLog({ now = () => Date.now(), maxEntries = 220, archive } = {}) {
   const started = now();
+  const startedAt = new Date(started).toISOString();
+  const token = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
+  const id = `${startedAt}/${token}`;
   const entries = [];
   let discardedEntries = 0;
   let frames = 0;
@@ -10,6 +41,7 @@ export function createScanLog({ now = () => Date.now(), maxEntries = 220 } = {})
   let processingMax = 0;
   let phases = {};
   let previousFlush = started;
+  let nextCheckpoint = started;
 
   function event(name, details = {}) {
     if (entries.length >= maxEntries) {
@@ -37,7 +69,19 @@ export function createScanLog({ now = () => Date.now(), maxEntries = 220 } = {})
     previousFlush = now();
   }
 
+  function serialize(indent = 2) {
+    flush();
+    return JSON.stringify({
+      format: 'thisdeck-assistant-diagnostics',
+      build: assistantBuild,
+      startedAt,
+      discardedEntries,
+      entries,
+    }, null, indent);
+  }
+
   return {
+    id,
     event,
     frame(phase, processingMs) {
       frames++;
@@ -47,15 +91,12 @@ export function createScanLog({ now = () => Date.now(), maxEntries = 220 } = {})
       if (now() - previousFlush >= 1000) flush();
     },
     flush,
-    serialize() {
-      flush();
-      return JSON.stringify({
-        format: 'thisdeck-assistant-diagnostics',
-        build: assistantBuild,
-        startedAt: new Date(started).toISOString(),
-        discardedEntries,
-        entries,
-      }, null, 2);
+    serialize,
+    checkpoint(force = false) {
+      const at = now();
+      if (!archive || (!force && at < nextCheckpoint)) return;
+      nextCheckpoint = at + 2000;
+      return archive.save(id, serialize(0));
     },
   };
 }

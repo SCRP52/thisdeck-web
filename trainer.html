@@ -239,9 +239,14 @@
           </select>
           <button type="button" class="primary assistant-start" id="assistant-start" data-en="Start scanning">Bắt đầu quét</button>
           <p class="hint" id="assistant-camera-note" role="status" data-en="Allow Full HD camera access. Place a corner with both rank and suit inside the box, then hold it steady for about 0.2 seconds.">Cho phép dùng camera Full HD. Đưa góc lá có cả số và chất vào khung, rồi giữ yên khoảng 0,2 giây.</p>
-          <details class="assistant-diagnostics">
+          <details class="assistant-diagnostics" id="assistant-log-panel">
             <summary data-en="Scan diagnostics">Nhật ký quét</summary>
-            <p class="hint" data-en="Test a scan, tap Stop, then download the log. It contains diagnostics but no images.">Thử quét, bấm Dừng rồi tải nhật ký. File ghi lỗi và kết quả nhận diện, không có hình ảnh.</p>
+            <p class="hint" data-en="The last 5 scans are saved on this device. Logs contain diagnostics without photos.">Tự lưu 5 phiên quét gần nhất trên thiết bị. Nhật ký chỉ chứa dữ liệu chẩn đoán.</p>
+            <p class="hint" id="assistant-log-storage-error" hidden data-en="This browser could not save the current log. Download it before closing the page.">Trình duyệt chưa lưu được phiên này. Hãy tải nhật ký trước khi đóng trang.</p>
+            <div id="assistant-log-session-field" hidden>
+              <label for="assistant-log-session" data-en="Scan session">Phiên quét</label>
+              <select id="assistant-log-session"></select>
+            </div>
             <button type="button" id="assistant-log-download" class="secondary" disabled data-en="Download scan log">Tải nhật ký</button>
           </details>
         </div>
@@ -266,6 +271,6 @@
   </main>
   <script src="./vendor/ocrad/ocrad.js" defer></script>
   <script type="module" src="./trainer.mjs?v=44"></script>
-  <script type="module" src="./assistant-scan.mjs?v=52"></script>
+  <script type="module" src="./assistant-scan.mjs?v=53"></script>
 </body>
 </html>
