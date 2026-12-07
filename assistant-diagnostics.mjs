@@ -1,4 +1,4 @@
-export const assistantBuild = '51';
+export const assistantBuild = '52';
 const startupEvents = new Set(['session.start', 'camera.opened', 'camera.focus', 'video.first-frame']);
 
 export function createScanLog({ now = () => Date.now(), maxEntries = 220 } = {}) {

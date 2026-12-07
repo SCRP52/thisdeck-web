@@ -67,3 +67,38 @@ export function previewFrameBounds(width, height, viewWidth, viewHeight) {
     height: height * scale,
   };
 }
+
+export function watchVideoFrames(video) {
+  let active = true;
+  if (typeof video.requestVideoFrameCallback !== 'function') {
+    let lastTime = -1;
+    return {
+      consume() {
+        if (!active || video.currentTime === lastTime) return false;
+        lastTime = video.currentTime;
+        return true;
+      },
+      stop() { active = false; },
+    };
+  }
+
+  let available = false;
+  let request;
+  const onFrame = () => {
+    if (!active) return;
+    available = true;
+    request = video.requestVideoFrameCallback(onFrame);
+  };
+  request = video.requestVideoFrameCallback(onFrame);
+  return {
+    consume() {
+      const pending = active && available;
+      available = false;
+      return pending;
+    },
+    stop() {
+      active = false;
+      video.cancelVideoFrameCallback?.(request);
+    },
+  };
+}

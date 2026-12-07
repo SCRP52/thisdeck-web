@@ -1,10 +1,10 @@
 import { alignedCornerMotion, cardCornerPose, createCardMemory, createStableCardGate } from './assistant-scan-logic.mjs?v=48';
-import { cardRotation, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=51';
+import { cardRotation, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=52';
 import { cardIndexShapes } from './assistant-card-shapes.mjs?v=40';
 import { choosePacketFace } from './assistant-packet.mjs?v=42';
-import { createScanLog } from './assistant-diagnostics.mjs?v=51';
-import { cameraScanSize, enableContinuousFocus, isFullHd, previewFrameBounds, requireFullHd } from './assistant-camera.mjs?v=48';
-import { brightenCardShadows, cardFrameLuminance, sharpenCardFrame, sourceSuitContrast } from './assistant-detail.mjs?v=50';
+import { createScanLog } from './assistant-diagnostics.mjs?v=52';
+import { cameraScanSize, enableContinuousFocus, isFullHd, previewFrameBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=52';
+import { brightenCardShadows, cardFrameLuminance, sharpenCardFrame, sourceSuitContrast } from './assistant-detail.mjs?v=52';
 
 const $ = id => document.getElementById(id);
 const capture = $('assistant-frame');
@@ -40,7 +40,8 @@ let originalThemeColor;
 const stableCardGate = createStableCardGate({ maxMotion: 22, maxGap: 420, voteWindow: 900 });
 const cardMemory = createCardMemory();
 const scanIntervalMs = 55;
-let lastVideoTime = -1;
+const recoveryPasses = ['lighting', 'sharpness', 'lighting+sharpness'];
+let cameraFrames;
 let scanning = false;
 const previousScanPixels = new Map();
 
@@ -320,9 +321,11 @@ function readPacketCorners(corners, gray, width, height, mode) {
 }
 
 function readAdjustedCorners(pixels, gray, mode) {
-  const adjusted = mode === 'lighting' ? brightenCardShadows(pixels, gray) : sharpenCardFrame(pixels, gray);
+  const shadow = mode !== 'sharpness';
+  let adjusted = shadow ? brightenCardShadows(pixels, gray) : sharpenCardFrame(pixels, gray);
   if (!adjusted) return null;
-  const { corners, paper } = findCardCorners(adjusted, { shadow: mode === 'lighting' });
+  if (mode === 'lighting+sharpness') adjusted = sharpenCardFrame(adjusted, cardFrameLuminance(adjusted));
+  const { corners, paper } = findCardCorners(adjusted, { shadow, sourceGray: gray });
   return { ...readPacketCorners(corners, gray, pixels.width, pixels.height, mode), paper, mode };
 }
 
@@ -350,7 +353,8 @@ export function scanCardFrame(frame, history) {
     if (!read.best && !read.ambiguous) {
       if (!attempted) {
         // Alternate the recovery passes so each frame gets at most one extra search.
-        attempted = paper && previous?.attempted === 'lighting' ? 'sharpness' : 'lighting';
+        const next = recoveryPasses.indexOf(previous?.attempted) + 1;
+        attempted = recoveryPasses[next % recoveryPasses.length];
         detail = readAdjustedCorners(pixels, gray, attempted);
       }
       paper ||= Boolean(detail?.paper);
@@ -423,6 +427,8 @@ function stopTracks(reason) {
   runNumber++;
   clearTimeout(frameTimer);
   clearTimeout(pendingPermissionTimer);
+  cameraFrames?.stop();
+  cameraFrames = undefined;
   scanLog?.flush();
   scanLog?.event('session.stop', { reason, receivedFrames: firstFrameSeen });
   if (stream) for (const track of stream.getTracks()) track.stop();
@@ -436,7 +442,6 @@ function stopTracks(reason) {
   stableCardGate.reset();
   cardMemory.reset();
   renderCard(performance.now());
-  lastVideoTime = -1;
   previousScanPixels.clear();
   videoSize = undefined;
   guide.hidden = true;
@@ -563,6 +568,7 @@ async function start() {
     video.muted = true;
     video.playsInline = true;
     video.srcObject = input;
+    cameraFrames = watchVideoFrames(video);
     lastFrameAt = performance.now();
     scanLoop();
     void requestWakeLock(session);
@@ -584,9 +590,7 @@ function scanLoop() {
   if (!scanning) return;
   const now = performance.now();
   const video = $('assistant-video');
-  if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0 && video.videoHeight > 0 &&
-      video.currentTime !== lastVideoTime) {
-    lastVideoTime = video.currentTime;
+  if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0 && video.videoHeight > 0 && cameraFrames?.consume()) {
     lastFrameAt = now;
     const { videoWidth: width, videoHeight: height } = video;
     if (videoSize?.width !== width || videoSize?.height !== height) {

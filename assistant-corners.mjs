@@ -1,5 +1,5 @@
 // Find rank and suit shapes by their spacing, without assuming a fixed card size.
-export function findCardCorners({ data, width, height }, { shadow = false } = {}) {
+export function findCardCorners({ data, width, height }, { shadow = false, sourceGray } = {}) {
   const gray = new Uint8Array(width * height);
   const red = new Uint8Array(gray.length);
   const paper = new Uint8Array(gray.length);
@@ -48,7 +48,7 @@ export function findCardCorners({ data, width, height }, { shadow = false } = {}
   const corners = new Map();
   for (const rotation of searchRotations) {
     const viewGlyphs = glyphs.map(glyph => projectGlyph(glyph, width, rotation));
-    for (const corner of findUprightCorners(viewGlyphs, paper, width, height, rotation)) {
+    for (const corner of findUprightCorners(viewGlyphs, paper, sourceGray ?? gray, width, height, rotation)) {
       const key = `${corner.rank.id}/${corner.suit.id}`;
       if (!corners.has(key) || corner.quality > corners.get(key).quality) corners.set(key, corner);
     }
@@ -61,7 +61,10 @@ export function cardRotation(angle) {
   return { angle, cos: Math.cos(angle), sin: Math.sin(angle) };
 }
 
-const searchRotations = Array.from({ length: 16 }, (_, index) => cardRotation(index * Math.PI / 8));
+// Retain 22.5° samples while adding 15° samples between the main orientations.
+const searchRotations = Array.from({ length: 48 }, (_, step) => step)
+  .filter(step => step % 2 === 0 || step % 3 === 0)
+  .map(step => cardRotation(step * Math.PI / 24));
 
 export function projectGlyph(glyph, frameWidth, { cos, sin }) {
   if (sin === 0 && cos === 1 && !glyph.parts) return glyph;
@@ -80,7 +83,7 @@ export function projectGlyph(glyph, frameWidth, { cos, sin }) {
   return { ...glyph, x, y, right, bottom, w: right - x + 1, h: bottom - y + 1 };
 }
 
-function findUprightCorners(glyphs, paper, width, height, rotation) {
+function findUprightCorners(glyphs, paper, gray, width, height, rotation) {
   const doubleRanks = [];
   const digitParts = new Set();
   // A printed 10 often consists of two disconnected glyphs.
@@ -111,6 +114,10 @@ function findUprightCorners(glyphs, paper, width, height, rotation) {
   const frameX = (width - 1) / 2, frameY = (height - 1) / 2;
   const { cos, sin } = rotation;
   const lightAt = (x0, y0, x1, y1) => lightFraction(paper, width, height, rotation, x0, y0, x1, y1);
+  const pixelAt = (x, y) => {
+    const px = Math.round(x * cos - y * sin), py = Math.round(x * sin + y * cos);
+    return px >= 0 && px < width && py >= 0 && py < height ? py * width + px : -1;
+  };
   for (const rank of ranks) for (const suit of glyphs) {
     if (rank.id === suit.id || suit.w < suit.h * .43 || suit.w > suit.h * 1.5) continue;
     const gap = suit.y - rank.bottom - 1;
@@ -138,9 +145,24 @@ function findUprightCorners(glyphs, paper, width, height, rotation) {
 
     const edgeOffset = Math.max(4, Math.round(rank.h * .85));
     const edgeWidths = Math.max(2, Math.round(rank.h * .3));
-    const leftEdge = lightAt(left - edgeOffset - edgeWidths, rank.y, left - edgeOffset, suit.bottom + 1);
-    const rightEdge = lightAt(right + edgeOffset + 1, rank.y, right + edgeOffset + edgeWidths + 1, suit.bottom + 1);
-    const upperEdge = lightAt(left, rank.y - edgeOffset - edgeWidths, right + 1, rank.y - edgeOffset);
+    let leftEdge = lightAt(left - edgeOffset - edgeWidths, rank.y, left - edgeOffset, suit.bottom + 1);
+    let rightEdge = lightAt(right + edgeOffset + 1, rank.y, right + edgeOffset + edgeWidths + 1, suit.bottom + 1);
+    let upperEdge = lightAt(left, rank.y - edgeOffset - edgeWidths, right + 1, rank.y - edgeOffset);
+    // Use matching brightness steps to separate the card from a pale background
+    // and distinguish a nearby finger from the actual side of the card.
+    if (upperEdge > .5) {
+      const topStep = paperStep(pixelAt, gray, paper, false, rank.y, -1, left, right, rank.h);
+      if (topStep) {
+        const leftStep = paperStep(pixelAt, gray, paper, true, left, -1, rank.y, suit.bottom, rank.h);
+        const rightStep = paperStep(pixelAt, gray, paper, true, right, 1, rank.y, suit.bottom, rank.h);
+        const supportsSide = step => step / topStep >= .55;
+        if (supportsSide(leftStep) || supportsSide(rightStep)) {
+          upperEdge = .12;
+          leftEdge = supportsSide(leftStep) ? .12 : 1;
+          rightEdge = supportsSide(rightStep) ? .12 : 1;
+        }
+      }
+    }
     // Prefer the printed index near an outer edge, ahead of a similar shape in face artwork.
     const quality = light * .36 - centerDistance * .4 - dx / rank.h * .44 +
       (1 - Math.min(leftEdge, rightEdge)) * .19 + (1 - upperEdge) * .07 +
@@ -148,6 +170,33 @@ function findUprightCorners(glyphs, paper, width, height, rotation) {
     corners.push({ rank, suit, rotation, quality: quality - (partial ? .08 : 0), leftEdge, rightEdge, upperEdge, partial });
   }
   return corners;
+}
+
+function paperStep(pixelAt, gray, paper, vertical, origin, direction, start, end, size) {
+  const width = Math.max(2, Math.round(size * .12));
+  const reach = Math.max(width + 2, Math.round(size * 1.18));
+  const sample = vertical ? pixelAt : (along, cross) => pixelAt(cross, along);
+  let strongest = 0;
+  for (let offset = width; offset <= reach; offset += Math.max(1, Math.round(width / 2))) {
+    const edge = origin + direction * offset;
+    let available = 0, lighter = 0, darker = 0, strength = 0;
+    for (let cross = start; cross <= end; cross += 2) {
+      const inside = sample(edge - direction * width, cross);
+      const outside = sample(edge + direction * width, cross);
+      if (inside < 0 || outside < 0) continue;
+      available++;
+      if (!paper[inside]) continue;
+      const contrast = gray[inside] - gray[outside];
+      if (Math.abs(contrast) < 15) continue;
+      if (contrast > 0) lighter++;
+      else darker++;
+      strength += contrast;
+    }
+    if (available >= (vertical ? 6 : 4) && Math.max(lighter, darker) >= available * .78 && Math.abs(strength / available) > Math.abs(strongest)) {
+      strongest = strength / available;
+    }
+  }
+  return strongest;
 }
 
 function lightFraction(paper, width, height, { cos, sin }, x0, y0, x1, y1) {

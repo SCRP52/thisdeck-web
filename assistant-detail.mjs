@@ -96,9 +96,11 @@ export function sharpenCardFrame({ data, width, height }, gray) {
       if (Math.abs(detail) < 5) continue;
       const correction = Math.max(-108, Math.min(48, detail * 3.2));
       const channel = point * 4;
-      sharpened[channel] += correction;
-      sharpened[channel + 1] += correction;
-      sharpened[channel + 2] += correction;
+      // Subtracting from every channel clips the green and blue of red ink to black.
+      const gain = Math.max(.22, 1 + correction / Math.max(1, gray[point]));
+      sharpened[channel] *= gain;
+      sharpened[channel + 1] *= gain;
+      sharpened[channel + 2] *= gain;
     }
   }
   return { data: sharpened, width, height };
