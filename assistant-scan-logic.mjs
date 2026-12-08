@@ -10,6 +10,14 @@ export function agreeOnCard(normal, mirrored) {
   return normal ?? mirrored;
 }
 
+export function scanRecoveryState(previous, attempted, successful, canRetry) {
+  if (successful) return { mode: successful, attempted, retry: true };
+  if (canRetry && attempted && attempted === previous?.mode && previous.retry) {
+    return { mode: attempted, attempted, retry: false };
+  }
+  return { attempted };
+}
+
 export function cardCornerPose({ rank, suit, rotation: { cos, sin } }) {
   const x = (rank.x + rank.right + suit.x + suit.right) / 4;
   const y = (rank.y + rank.bottom + suit.y + suit.bottom) / 4;

@@ -1,9 +1,9 @@
-import { alignedCornerMotion, cardCornerPose, createCardMemory, createStableCardGate } from './assistant-scan-logic.mjs?v=56';
+import { alignedCornerMotion, cardCornerPose, createCardMemory, createStableCardGate, scanRecoveryState } from './assistant-scan-logic.mjs?v=62';
 import { cardRotation, cardTopShear, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=58';
 import { cardIndexShapes } from './assistant-card-shapes.mjs?v=40';
 import { choosePacketFace } from './assistant-packet.mjs?v=42';
-import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=61';
-import { cameraAimRegion, cameraContentRegion, cameraDetailRegion, cameraScanSize, createCameraSearch, enableContinuousFocus,
+import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=62';
+import { cameraContentRegion, cameraDetailRegion, cameraScanSize, enableContinuousFocus,
   isFullHd, previewFrameBounds, previewRegionBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=61';
 import { brightenCardShadows, cardFrameLuminance, localCardBackground, sharpenCardFrame, sourceSuitContrast } from './assistant-detail.mjs?v=57';
 
@@ -43,7 +43,6 @@ let videoSize;
 let nextContentCheck;
 let previewBounds;
 let readRegion;
-let cameraSearch;
 let ownedFullscreen;
 let originalThemeColor;
 const stableCardGate = createStableCardGate({ maxMotion: 22, maxGap: 420, voteWindow: 900, maxMisses: 2 });
@@ -516,12 +515,12 @@ export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: fram
   let recoveryOrder = previous?.recoveryOrder ?? recoveryPasses;
   let gray, paper, read, detail, attempted, originalDetail;
   if (previous?.mode) {
-    // Continue the adjustment that just read the same physical corner.
+    // Keep the last working adjustment through one dropped frame.
     gray = cardFrameLuminance(pixels);
     attempted = previous.mode;
     detail = readAdjustedCorners(pixels, gray, attempted);
     const card = detail?.best?.card;
-    if (card?.rank === previous.card.rank && card.suit === previous.card.suit) {
+    if (card && previous.card && card.rank === previous.card.rank && card.suit === previous.card.suit) {
       read = detail;
       paper = true;
     }
@@ -538,9 +537,7 @@ export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: fram
         attempted = passes[next % passes.length];
         if (native) {
           const candidate = attempted === 'lighting+sharpness' ? null : detailCandidate(normal.corners, width, height, gray);
-          if (candidate || width < frame.width || height < frame.height) {
-            originalDetail = cameraCornerDetail(native.video, native.region, frame, region, candidate, attempted);
-          }
+          originalDetail = cameraCornerDetail(native.video, native.region, frame, region, candidate, attempted);
         }
         if (!originalDetail) detail = readAdjustedCorners(pixels, gray, attempted);
       }
@@ -579,7 +576,9 @@ export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: fram
   const motion = pose ? alignedCornerMotion(observed?.gray, gray, region, observed?.pose, pose, observed?.region) : 0;
   if (pose) history.set(observedCornerKey, { gray, pose, region });
   else if (ambiguous || !paper) history.delete(observedCornerKey);
-  history.set(width, { mode: best && !originalDetail && read.mode, card: best?.card, attempted, recoveryOrder });
+  const recovered = best && !originalDetail && read.mode;
+  const recoveryState = scanRecoveryState(previous, attempted, recovered, !best && paper && !ambiguous);
+  history.set(width, { ...recoveryState, card: best?.card, recoveryOrder });
   return {
     card: best?.card ?? null,
     pose,
@@ -630,7 +629,7 @@ function updateGuide() {
   if (!videoSize || !width || !height) return;
   const video = previewFrameBounds(videoSize.width, videoSize.height, width, height);
   previewBounds = previewRegionBounds(videoSize.region, videoSize.width, videoSize.height, video);
-  drawGuide(guide, videoSize.aim);
+  drawGuide(guide, { x: 0, y: 0, width: capture.width, height: capture.height });
   drawGuide(readGuide, readRegion);
 }
 
@@ -832,7 +831,7 @@ async function start() {
 
 function scanPhase(phase, details = {}) {
   const group = phase === 'no-index' || phase === 'unreadable-index' ? 'unreadable' : phase;
-  const key = group + (details.card ?? '');
+  const key = group + (details.card ?? details.candidate ?? '');
   if (key === phaseKey) return;
   phaseKey = key;
   scanLog?.event('scan.phase', { phase, ...details });
@@ -858,13 +857,11 @@ function scanLoop() {
       const changed = resized || Object.keys(region).some(key => Math.abs(region[key] - videoSize.region[key]) > 12);
       if (changed) {
         const { scanWidth, scanHeight } = cameraScanSize(region.width, region.height);
-        const aim = cameraAimRegion(scanWidth, scanHeight);
         scanLog?.event(!firstFrameSeen ? 'video.first-frame' : resized ? 'video.resized' : 'video.content-region', {
-          width, height, scanWidth, scanHeight, region, aim,
+          width, height, scanWidth, scanHeight, region, scope: 'full',
         });
         firstFrameSeen = true;
-        videoSize = { width, height, aim, region };
-        cameraSearch = createCameraSearch();
+        videoSize = { width, height, region };
         capture.width = scanWidth;
         capture.height = scanHeight;
         readRegion = null;
@@ -878,19 +875,17 @@ function scanLoop() {
       const ctx = capture.getContext('2d', { willReadFrequently: true });
       const frame = videoSize.region;
       ctx.drawImage(video, frame.x, frame.y, frame.width, frame.height, 0, 0, capture.width, capture.height);
-      const full = cameraSearch.useFullFrame();
-      const scope = full ? 'full' : 'aim';
       const { card: found, pose, motion, paper, ambiguous, corners, candidates, adjustment, corrected, nativeDetail,
         mirrorRecovery, separatedDigits, partial, contrast, bounds, strong } =
-        scanCardFrame(capture, previousScanPixels, full ? undefined : videoSize.aim, { video, region: frame });
-      cameraSearch.observe(full, found, ambiguous);
+        scanCardFrame(capture, previousScanPixels, undefined, { video, region: frame });
       const accepted = stableCardGate.update(found, motion, now, { pose, strong, allowMiss: paper && !ambiguous });
       renderCard(now, accepted, bounds);
       if (found || ambiguous || !paper) unreadableSince = undefined;
       else unreadableSince ??= now;
       const phase = accepted ? 'recognized' : ambiguous ? 'overlap' :
         !paper ? 'no-paper' : found ? 'settling' : !corners ? 'no-index' : 'unreadable-index';
-      scanPhase(phase, { scope, corners, candidates, card: accepted ? accepted.rank + accepted.suit : undefined,
+      scanPhase(phase, { scope: 'full', corners, candidates, card: accepted ? accepted.rank + accepted.suit : undefined,
+        candidate: found && !accepted ? found.rank + found.suit : undefined,
         indexRegion: accepted && bounds ? Object.fromEntries(Object.entries(bounds).map(([key, value]) => [key, Math.round(value)])) : undefined,
         adjustment, corrected, nativeDetail, mirrorRecovery, separatedDigits, partial: partial || undefined,
         contrast: contrast == null ? undefined : Math.round(contrast * 100),
@@ -900,7 +895,7 @@ function scanLoop() {
       else if (ambiguous) updateStatus('Ép vuông bộ bài để lộ một góc', 'Square the deck so only one corner is visible');
       else if (found) updateStatus('Đang xác nhận lá bài', 'Confirming the card');
       else if (now - unreadableSince >= 650) updateStatus('Chưa đọc được hạng và chất', 'Could not read the rank and suit yet');
-      else updateStatus('Đưa góc có số và chất vào khung', 'Place the rank and suit corner inside the box');
+      else updateStatus('Đưa góc có số và chất vào hình camera', 'Show the rank and suit in the camera view');
     } catch (error) {
       renderCard(now);
       unreadableSince = undefined;
