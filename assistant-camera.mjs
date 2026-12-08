@@ -99,6 +99,21 @@ export function cameraAimRegion(width, height) {
   return { x: Math.floor((width - side) / 2), y: Math.floor((height - side) / 2), width: side, height: side };
 }
 
+export function cameraDetailRegion(active, scanWidth, scanHeight, pose) {
+  const sx = active.width / scanWidth, sy = active.height / scanHeight;
+  if (Math.min(sx, sy) < 1.12) return null;
+  // Keep the original pixels around the index and its paper edges within a small crop.
+  const cropSize = Math.min(320, Math.ceil(Math.max(68, pose.span * 4.5) * Math.max(sx, sy)));
+  const cropWidth = Math.min(cropSize, active.width), cropHeight = Math.min(cropSize, active.height);
+  const left = Math.round(active.x + pose.x * sx - cropWidth / 2);
+  const top = Math.round(active.y + pose.y * sy - cropHeight / 2);
+  return {
+    x: Math.max(active.x, Math.min(active.x + active.width - cropWidth, left)),
+    y: Math.max(active.y, Math.min(active.y + active.height - cropHeight, top)),
+    width: cropWidth, height: cropHeight, sx, sy,
+  };
+}
+
 export function previewRegionBounds(region, scanWidth, scanHeight, preview) {
   const scaleX = preview.width / scanWidth;
   const scaleY = preview.height / scanHeight;

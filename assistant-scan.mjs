@@ -2,9 +2,9 @@ import { alignedCornerMotion, cardCornerPose, createCardMemory, createStableCard
 import { cardRotation, cardTopShear, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=58';
 import { cardIndexShapes } from './assistant-card-shapes.mjs?v=40';
 import { choosePacketFace } from './assistant-packet.mjs?v=42';
-import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=60';
-import { cameraAimRegion, cameraContentRegion, cameraScanSize, createCameraSearch, enableContinuousFocus, isFullHd,
-  previewFrameBounds, previewRegionBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=55';
+import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=61';
+import { cameraAimRegion, cameraContentRegion, cameraDetailRegion, cameraScanSize, createCameraSearch, enableContinuousFocus,
+  isFullHd, previewFrameBounds, previewRegionBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=61';
 import { brightenCardShadows, cardFrameLuminance, localCardBackground, sharpenCardFrame, sourceSuitContrast } from './assistant-detail.mjs?v=57';
 
 const $ = id => document.getElementById(id);
@@ -17,6 +17,7 @@ const lastRead = $('assistant-last-read');
 const scanArchive = createScanArchive();
 const ocrCrop = document.createElement('canvas');
 const cameraProbe = document.createElement('canvas');
+const cameraDetail = document.createElement('canvas');
 ocrCrop.width = 32;
 ocrCrop.height = 40;
 
@@ -260,13 +261,14 @@ function readRank(mask, glyph, widthFactor = 1) {
   return pip.score > Math.max(.66, best.score + .055) ? null : { ...best, gap };
 }
 
-function readSuit(mask, rank, suit, supported) {
+function readSuit(mask, rank, suit, supported, neutralInk = false) {
   // Rank and suit shapes can remain clear even when white balance changes the perceived ink color.
   const matches = matchShapes(mask, suitCanvases, suits);
-  const [best, next] = matches;
   const redSuit = label => label === 'D' || label === 'H';
+  const [best, next] = neutralInk ? matches.filter(match => !redSuit(match.label)) : matches;
   const sameInk = rank.red === suit.red;
   const gap = best.score - next.score;
+  if (neutralInk && (best.score < .82 || gap < .027)) return null;
   const clubDiamond = (best.label === 'C' && next.label === 'D') || (best.label === 'D' && next.label === 'C');
   if (sameInk && redSuit(best.label) !== suit.red) return null;
   const minGap = clubDiamond ? .047 : sameInk && redSuit(next.label) !== suit.red ? .019 : .028;
@@ -302,10 +304,10 @@ function readSeparatedTen(width, rank, rotation, mirrored) {
 }
 
 function readCornerView(width, { rank, suit, rotation, leftEdge, rightEdge, upperEdge, partial },
-  supported, clearContrast, widthFactor = 1, allowMirrorRecovery = false) {
+  supported, clearContrast, widthFactor = 1, allowMirrorRecovery = false, neutralInk = false) {
   const sideEdge = Math.min(leftEdge, rightEdge);
   if (Math.min(sideEdge, upperEdge) > .5) return null;
-  const bestSuit = readSuit(glyphMask(width, suit, rotation, false, widthFactor), rank, suit, supported);
+  const bestSuit = readSuit(glyphMask(width, suit, rotation, false, widthFactor), rank, suit, supported, neutralInk);
   if (!bestSuit) return null;
 
   // Near a distinct left or right card edge, we know which way the index was printed.
@@ -339,6 +341,7 @@ function readCornerView(width, { rank, suit, rotation, leftEdge, rightEdge, uppe
     mirrored = even ? null : bestRank === flipped;
   }
   if (!bestRank) return null;
+  if (neutralInk && (bestRank.score < .56 || bestRank.gap < .025)) return null;
   if (transformed && (bestRank.score < .70 || bestRank.gap < .11 || bestSuit.score < .76 || bestSuit.gap < .05)) return null;
   const rankEvidence = supported && bestRank.score >= .60 && bestRank.gap >= .12;
   if (bestSuit.needsRankEvidence && !rankEvidence) return null;
@@ -372,12 +375,12 @@ function chooseCornerReading(primary, alternate) {
   return primary.score >= alternate.score ? primary : alternate;
 }
 
-function readCorner(width, corner, supported, clearContrast, allowMirrorRecovery = false) {
-  const primary = readCornerView(width, corner, supported, clearContrast, 1, allowMirrorRecovery);
+function readCorner(width, corner, supported, clearContrast, allowMirrorRecovery = false, neutralInk = false) {
+  const primary = readCornerView(width, corner, supported, clearContrast, 1, allowMirrorRecovery, neutralInk);
   if (primary?.score > .85) return primary;
-  const upright = uprightCorner(width, corner, allowMirrorRecovery ? .05 : .12);
+  const upright = uprightCorner(width, corner, allowMirrorRecovery || neutralInk ? .05 : .12);
   if (upright === corner) return primary;
-  return chooseCornerReading(primary, readCornerView(width, upright, supported, clearContrast, 1, allowMirrorRecovery));
+  return chooseCornerReading(primary, readCornerView(width, upright, supported, clearContrast, 1, allowMirrorRecovery, neutralInk));
 }
 
 function readTiltedCorner(width, height, gray, corner) {
@@ -400,7 +403,19 @@ function readTiltedCorner(width, height, gray, corner) {
   return best;
 }
 
-function readPacketCorners(corners, gray, width, height, mode) {
+function hasNeutralInk(glyph, source) {
+  if (glyph.red || !source) return false;
+  let samples = 0, neutral = 0;
+  for (const part of glyph.parts ?? [glyph]) for (const pixel of part.pixels) {
+    const i = pixel * 4;
+    const r = source[i], g = source[i + 1], b = source[i + 2];
+    samples++;
+    if (Math.max(r, g, b) <= 142 && r <= g + 9 && r <= b + 13 && g <= b + 18) neutral++;
+  }
+  return samples >= 16 && neutral >= samples * .82;
+}
+
+function readPacketCorners(corners, gray, width, height, mode, source) {
   const reads = [];
   for (const corner of corners) {
     const contrast = mode ? sourceSuitContrast(gray, width, height, corner) : null;
@@ -429,8 +444,11 @@ function readPacketCorners(corners, gray, width, height, mode) {
       // A finger or artwork can look like a side edge on a reflected camera feed.
       const mirror = side > .15 && side <= .4 && corner.upperEdge > .6
         ? readCorner(width, corner, false, false, true) : null;
+      const neutral = !mirror && !corner.partial && side <= .20 &&
+        hasNeutralInk(corner.rank, source) && hasNeutralInk(corner.suit, source)
+        ? readCorner(width, corner, false, false, false, true) : null;
       // The card plane can compress one dimension even when its index is in focus.
-      const card = mirror ?? (index < 2 && Math.min(side, corner.upperEdge) <= .28
+      const card = mirror ?? neutral ?? (index < 2 && Math.min(side, corner.upperEdge) <= .28
         ? readTiltedCorner(width, height, gray, corner) : null);
       if (card) reads.push({ card, corner: { ...corner, mirrored: card.mirrored },
         score: corner.quality + card.score * .45 - .04, contrast, corrected: true });
@@ -439,28 +457,64 @@ function readPacketCorners(corners, gray, width, height, mode) {
   return { ...choosePacketFace(reads, { gray, width, height }), candidates: reads.length, corners: corners.length };
 }
 
-function readAdjustedCorners(pixels, gray, mode) {
+function readAdjustedCorners(pixels, gray, mode, filterCorners = corners => corners) {
   if (mode === 'contrast') {
     const { width, height } = pixels;
     const localBackground = localCardBackground(gray, width, height);
     const { corners, paper } = findCardCorners(pixels, { localBackground, sourceGray: gray });
-    return { ...readPacketCorners(corners, gray, width, height, mode), paper, mode };
+    return { ...readPacketCorners(filterCorners(corners), gray, width, height, mode, pixels.data), paper, mode };
   }
   const shadow = mode !== 'sharpness';
   let adjusted = shadow ? brightenCardShadows(pixels, gray) : sharpenCardFrame(pixels, gray);
   if (!adjusted) return null;
   if (mode === 'lighting+sharpness') adjusted = sharpenCardFrame(adjusted, cardFrameLuminance(adjusted));
   const { corners, paper } = findCardCorners(adjusted, { shadow, sourceGray: gray });
-  return { ...readPacketCorners(corners, gray, pixels.width, pixels.height, mode), paper, mode };
+  return { ...readPacketCorners(filterCorners(corners), gray, pixels.width, pixels.height, mode, pixels.data), paper, mode };
 }
 
-export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: frame.width, height: frame.height }) {
+function cameraCornerDetail(video, active, frame, region, candidate, recovery) {
+  const expected = candidate ? cardCornerPose(candidate) :
+    { x: region.width / 2, y: region.height / 2, span: Math.min(region.width, region.height) * .11 };
+  expected.x += region.x;
+  expected.y += region.y;
+  if (expected.span < 7) return null;
+  const crop = cameraDetailRegion(active, frame.width, frame.height, expected);
+  if (!crop) return null;
+  const { x, y, width, height, sx, sy } = crop;
+  const ctx = cameraDetail.getContext('2d', { willReadFrequently: true });
+  if (cameraDetail.width !== width) cameraDetail.width = width;
+  if (cameraDetail.height !== height) cameraDetail.height = height;
+  ctx.drawImage(video, x, y, width, height, 0, 0, width, height);
+  const pixels = ctx.getImageData(0, 0, width, height);
+  const normal = findCardCorners(pixels);
+  const toScan = (u, v) => ({ x: (x + u - active.x) / sx, y: (y + v - active.y) / sy });
+  const nearby = corners => candidate ? corners.filter(corner => {
+    const pose = cardCornerPose(corner);
+    const center = toScan(pose.x, pose.y);
+    const ratio = pose.span / (expected.span * Math.sqrt(sx * sy));
+    return Math.hypot(center.x - expected.x, center.y - expected.y) <= Math.max(6, expected.span * .52) &&
+      ratio >= .65 && ratio <= 1.48 && pose.downX * expected.downX + pose.downY * expected.downY >= .83;
+  }) : corners;
+  let read = readPacketCorners(nearby(normal.corners), normal.gray, width, height, undefined, pixels.data);
+  if (!read.best && !read.ambiguous) {
+    read = readAdjustedCorners(pixels, normal.gray, recovery, nearby) ?? read;
+  }
+  return read.best || read.ambiguous ? { read, toScan, sx, sy } : null;
+}
+
+function detailCandidate(corners, width, height, gray) {
+  return corners.find(corner => corner.rank.h <= 42 && corner.suit.h <= 28 &&
+    Math.min(corner.leftEdge, corner.rightEdge, corner.upperEdge) <= .40 &&
+    sourceSuitContrast(gray, width, height, corner) >= .43);
+}
+
+export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: frame.width, height: frame.height }, native) {
   const { x, y, width, height } = region;
   const context = frame.getContext('2d', { willReadFrequently: true });
   const pixels = context.getImageData(x, y, width, height);
   const previous = history.get(width);
   let recoveryOrder = previous?.recoveryOrder ?? recoveryPasses;
-  let gray, paper, read, detail, attempted;
+  let gray, paper, read, detail, attempted, originalDetail;
   if (previous?.mode) {
     // Continue the adjustment that just read the same physical corner.
     gray = cardFrameLuminance(pixels);
@@ -475,31 +529,48 @@ export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: fram
   if (!read) {
     const normal = findCardCorners(pixels);
     ({ gray, paper } = normal);
-    read = readPacketCorners(normal.corners, gray, width, height);
+    read = readPacketCorners(normal.corners, gray, width, height, undefined, pixels.data);
     if (!read.best && !read.ambiguous) {
       if (!attempted) {
         // Alternate the recovery passes so each frame gets at most one extra search.
         const passes = normal.dimPaper ? ['contrast', ...recoveryOrder] : recoveryOrder;
         const next = passes.indexOf(previous?.attempted) + 1;
         attempted = passes[next % passes.length];
-        detail = readAdjustedCorners(pixels, gray, attempted);
+        if (native) {
+          const candidate = attempted === 'lighting+sharpness' ? null : detailCandidate(normal.corners, width, height, gray);
+          if (candidate || width < frame.width || height < frame.height) {
+            originalDetail = cameraCornerDetail(native.video, native.region, frame, region, candidate, attempted);
+          }
+        }
+        if (!originalDetail) detail = readAdjustedCorners(pixels, gray, attempted);
       }
       paper ||= Boolean(detail?.paper);
       if (detail && (detail.best || detail.ambiguous || detail.corners > read.corners)) read = detail;
+      if (originalDetail) read = originalDetail.read;
     }
   }
   const { best, ambiguous, candidates } = read;
   if (attempted === 'lighting') recoveryOrder = detail?.corners ? recoverVisibleCorner : recoveryPasses;
   const pose = best ? cardCornerPose(best.corner) : undefined;
-  if (pose) { pose.x += x; pose.y += y; }
+  const project = originalDetail?.toScan ?? ((u, v) => ({ x: u + x, y: v + y }));
+  if (pose) {
+    Object.assign(pose, project(pose.x, pose.y));
+    if (originalDetail) {
+      const dx = pose.downX / originalDetail.sx, dy = pose.downY / originalDetail.sy;
+      const delta = Math.hypot(dx, dy);
+      pose.span *= delta;
+      pose.downX = dx / delta;
+      pose.downY = dy / delta;
+    }
+  }
   let bounds;
   if (best) {
     const { rank, suit, rotation: { cos, sin } } = best.corner;
     const left = Math.min(rank.x, suit.x) - 4, right = Math.max(rank.right, suit.right) + 5;
     const top = rank.y - 4, bottom = suit.bottom + 5;
-    const points = [[left, top], [left, bottom], [right, top], [right, bottom]];
-    const xs = points.map(([u, v]) => u * cos - v * sin + x);
-    const ys = points.map(([u, v]) => u * sin + v * cos + y);
+    const points = [[left, top], [left, bottom], [right, top], [right, bottom]]
+      .map(([u, v]) => project(u * cos - v * sin, u * sin + v * cos));
+    const xs = points.map(point => point.x), ys = points.map(point => point.y);
     const xMin = Math.max(0, Math.min(...xs)), yMin = Math.max(0, Math.min(...ys));
     bounds = { x: xMin, y: yMin, width: Math.min(frame.width, Math.max(...xs)) - xMin,
       height: Math.min(frame.height, Math.max(...ys)) - yMin };
@@ -508,13 +579,13 @@ export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: fram
   const motion = pose ? alignedCornerMotion(observed?.gray, gray, region, observed?.pose, pose, observed?.region) : 0;
   if (pose) history.set(observedCornerKey, { gray, pose, region });
   else if (ambiguous || !paper) history.delete(observedCornerKey);
-  history.set(width, { mode: best && read.mode, card: best?.card, attempted, recoveryOrder });
+  history.set(width, { mode: best && !originalDetail && read.mode, card: best?.card, attempted, recoveryOrder });
   return {
     card: best?.card ?? null,
     pose,
     motion,
     bounds,
-    strong: Boolean(best && !best.corrected && !read.mode && !best.corner.partial && candidates === 1 && best.card.score >= .85 &&
+    strong: Boolean(best && !originalDetail && !best.corrected && !read.mode && !best.corner.partial && candidates === 1 && best.card.score >= .85 &&
       best.card.suitScore >= .82 && best.card.score * 2 - best.card.suitScore >= .82 &&
       sourceSuitContrast(gray, width, height, best.corner) >= .55),
     paper,
@@ -522,6 +593,7 @@ export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: fram
     corners: read.corners,
     candidates,
     adjustment: read.mode,
+    nativeDetail: Boolean(originalDetail) || undefined,
     corrected: best?.corrected,
     mirrorRecovery: best?.card.recoveredMirror || undefined,
     separatedDigits: best?.card.separatedDigits,
@@ -808,9 +880,9 @@ function scanLoop() {
       ctx.drawImage(video, frame.x, frame.y, frame.width, frame.height, 0, 0, capture.width, capture.height);
       const full = cameraSearch.useFullFrame();
       const scope = full ? 'full' : 'aim';
-      const { card: found, pose, motion, paper, ambiguous, corners, candidates, adjustment, corrected,
+      const { card: found, pose, motion, paper, ambiguous, corners, candidates, adjustment, corrected, nativeDetail,
         mirrorRecovery, separatedDigits, partial, contrast, bounds, strong } =
-        scanCardFrame(capture, previousScanPixels, full ? undefined : videoSize.aim);
+        scanCardFrame(capture, previousScanPixels, full ? undefined : videoSize.aim, { video, region: frame });
       cameraSearch.observe(full, found, ambiguous);
       const accepted = stableCardGate.update(found, motion, now, { pose, strong, allowMiss: paper && !ambiguous });
       renderCard(now, accepted, bounds);
@@ -820,7 +892,7 @@ function scanLoop() {
         !paper ? 'no-paper' : found ? 'settling' : !corners ? 'no-index' : 'unreadable-index';
       scanPhase(phase, { scope, corners, candidates, card: accepted ? accepted.rank + accepted.suit : undefined,
         indexRegion: accepted && bounds ? Object.fromEntries(Object.entries(bounds).map(([key, value]) => [key, Math.round(value)])) : undefined,
-        adjustment, corrected, mirrorRecovery, separatedDigits, partial: partial || undefined,
+        adjustment, corrected, nativeDetail, mirrorRecovery, separatedDigits, partial: partial || undefined,
         contrast: contrast == null ? undefined : Math.round(contrast * 100),
         motion: found ? (Number.isFinite(motion) ? Math.round(motion) : 'new-or-shifted') : undefined });
       scanLog?.frame(phase, performance.now() - now);
