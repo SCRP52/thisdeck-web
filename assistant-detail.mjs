@@ -6,6 +6,39 @@ export function cardFrameLuminance({ data, width, height }) {
   return gray;
 }
 
+// Close narrow dark gaps so a stroke is measured against its immediate background.
+export function localCardBackground(gray, width, height) {
+  const radius = Math.round(Math.max(7, Math.min(20, Math.min(width, height) * .027)));
+  const buffer = new Uint8Array(gray.length);
+  const background = new Uint8Array(gray.length);
+  const queue = new Int32Array(Math.max(width, height));
+  function neighborhood(source, target, along, across, lineLength, lines, brighter) {
+    for (let line = 0; line < lines; line++) {
+      const base = line * across;
+      let head = 0, tail = 0, next = 0;
+      for (let center = 0; center < lineLength; center++) {
+        while (head < tail && queue[head] < center - radius) head++;
+        const end = Math.min(lineLength - 1, center + radius);
+        for (; next <= end; next++) {
+          const value = source[base + next * along];
+          while (head < tail) {
+            const last = source[base + queue[tail - 1] * along];
+            if (brighter ? last > value : last < value) break;
+            tail--;
+          }
+          queue[tail++] = next;
+        }
+        target[base + center * along] = source[base + queue[head] * along];
+      }
+    }
+  }
+  neighborhood(gray, buffer, 1, width, width, height, true);
+  neighborhood(buffer, background, width, 1, height, width, true);
+  neighborhood(background, buffer, width, 1, height, width, false);
+  neighborhood(buffer, background, 1, width, width, height, false);
+  return background;
+}
+
 // Estimate paper brightness in overlapping neighborhoods rather than from the room.
 export function brightenCardShadows({ data, width, height }, gray) {
   const tile = 48;
@@ -116,6 +149,11 @@ export function sourceSuitContrast(gray, width, height, { suit, rotation: { cos,
       if (px >= 0 && px < width && py >= 0 && py < height) paper = Math.max(paper, gray[py * width + px]);
     }
   }
-  const ink = suit.pixels.reduce((sum, pixel) => sum + gray[pixel], 0) / suit.pixels.length;
+  let total = 0, count = 0;
+  for (const part of suit.parts ?? [suit]) {
+    for (const pixel of part.pixels) total += gray[pixel];
+    count += part.pixels.length;
+  }
+  const ink = total / count;
   return paper > 0 ? (paper - ink) / paper : 0;
 }

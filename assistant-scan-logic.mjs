@@ -22,53 +22,71 @@ export function cardCornerPose({ rank, suit, rotation: { cos, sin } }) {
   };
 }
 
-export function alignedCornerMotion(previous, current, { width, height }, from, to) {
-  if (!from?.span || !to.span || previous?.length !== current.length) return Infinity;
+export function alignedCornerMotion(previous, current, currentRegion, from, to, previousRegion = currentRegion) {
+  if (!from?.span || !to?.span || previous?.length !== previousRegion.width * previousRegion.height ||
+      current.length !== currentRegion.width * currentRegion.height) return Infinity;
   const shiftLimit = Math.max(9, Math.min(32, from.span * .7));
   const scale = to.span / from.span;
   if (Math.hypot(to.x - from.x, to.y - from.y) > shiftLimit ||
       scale < .77 || scale > 1.30 ||
       from.downX * to.downX + from.downY * to.downY < .95) return Infinity;
 
-  function sample(pixels, pose, across, down) {
-    const x = Math.round(pose.x + pose.span * (across * pose.downY + down * pose.downX));
-    const y = Math.round(pose.y + pose.span * (down * pose.downY - across * pose.downX));
+  function sample(pixels, { x: left = 0, y: top = 0, width, height }, pose, across, down) {
+    const x = Math.round(pose.x + pose.span * (across * pose.downY + down * pose.downX)) - left;
+    const y = Math.round(pose.y + pose.span * (down * pose.downY - across * pose.downX)) - top;
     return x >= 0 && x < width && y >= 0 && y < height ? pixels[y * width + x] : -1;
   }
 
-  let difference = 0, samples = 0;
+  let difference = 0, signed = 0, squared = 0, samples = 0;
+  let before = 0, beforeSquared = 0, after = 0, afterSquared = 0;
   for (let row = -12; row <= 12; row++) {
     for (let col = -7; col <= 7; col++) {
-      const first = sample(previous, from, col / 12, row / 12);
-      const second = sample(current, to, col / 12, row / 12);
+      const first = sample(previous, previousRegion, from, col / 12, row / 12);
+      const second = sample(current, currentRegion, to, col / 12, row / 12);
       if (first < 0 || second < 0) continue;
-      difference += Math.abs(first - second);
+      const change = second - first;
+      difference += Math.abs(change);
+      signed += change;
+      squared += change * change;
+      before += first;
+      beforeSquared += first * first;
+      after += second;
+      afterSquared += second * second;
       samples++;
     }
   }
-  return samples >= 200 ? difference / samples : Infinity;
+  if (samples < 200) return Infinity;
+  const raw = difference / samples;
+  const brightness = signed / samples;
+  // Camera exposure can change the entire corner without moving or replacing its ink.
+  // Retain the original comparison for flat images and large changes.
+  const textured = (sum, squares) => squares / samples - (sum / samples) ** 2 >= 144;
+  if (Math.abs(brightness) < 12 || Math.abs(brightness) > 55 ||
+      !textured(before, beforeSquared) || !textured(after, afterSquared)) return raw;
+  const residual = Math.sqrt(Math.max(0, squared / samples - brightness ** 2));
+  return Math.min(raw, residual + Math.abs(brightness) * .12);
 }
 
-export function createStableCardGate({ maxMotion = 7, minFrames = 3, minDuration = 200, maxGap = 320, voteWindow = 650 } = {}) {
+export function createStableCardGate({ maxMotion = 7, minFrames = 3, minDuration = 200, maxGap = 320, voteWindow = 650, maxMisses = 1 } = {}) {
   const votes = [];
   let origin;
   let lastSeen;
-  let missed;
+  let misses;
   let settled;
 
   function reset() {
     votes.length = 0;
     origin = undefined;
     lastSeen = undefined;
-    missed = false;
+    misses = 0;
     settled = false;
   }
 
   return {
     update(card, motion, now, { pose, allowMiss = false, strong = false } = {}) {
       if (!card) {
-        if (allowMiss && votes.length && !missed && now - lastSeen <= maxGap) {
-          missed = true;
+        if (allowMiss && votes.length && misses < maxMisses && now - lastSeen <= maxGap) {
+          misses++;
           return null;
         }
         reset();
@@ -82,9 +100,9 @@ export function createStableCardGate({ maxMotion = 7, minFrames = 3, minDuration
       if (!votes.length) origin = pose;
       lastSeen = now;
       const previous = votes.at(-1);
-      const quick = !missed && strong && previous?.strong && motion <= 8 && now - previous.at >= 35 &&
+      const quick = !misses && strong && previous?.strong && motion <= 8 && now - previous.at >= 35 &&
         votes.every(vote => vote.key === key);
-      missed = false;
+      misses = 0;
       votes.push({ key, at: now, strong });
       const matching = votes.filter(vote => vote.key === key);
       if (!quick && (matching.length < minFrames || matching.length * 2 <= votes.length ||

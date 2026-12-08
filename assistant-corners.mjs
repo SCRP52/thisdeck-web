@@ -1,26 +1,30 @@
 // Find rank and suit shapes by their spacing, without assuming a fixed card size.
-export function findCardCorners({ data, width, height }, { shadow = false, sourceGray } = {}) {
-  const gray = new Uint8Array(width * height);
+export function findCardCorners({ data, width, height }, { shadow = false, sourceGray, localBackground } = {}) {
+  const gray = localBackground ? sourceGray : new Uint8Array(width * height);
   const red = new Uint8Array(gray.length);
   const paper = new Uint8Array(gray.length);
   const histogram = new Uint32Array(256);
-  let neutralCount = 0;
+  let neutralCount = 0, dimNeutral = 0;
   for (let index = 0; index < gray.length; index++) {
     const i = index * 4;
     const r = data[i], g = data[i + 1], b = data[i + 2];
     const brightness = (r * 3 + g * 6 + b) / 10;
-    gray[index] = brightness;
-    if (Math.max(r, g, b) - Math.min(r, g, b) <= 65 && brightness >= 90) {
+    if (!localBackground) gray[index] = brightness;
+    const neutral = Math.max(r, g, b) - Math.min(r, g, b) <= 65;
+    if (!localBackground && neutral && brightness >= 60 && brightness <= 150 &&
+      (r - g <= 10 || g - b <= Math.max(8, (r - g) * .35))) dimNeutral++;
+    if (neutral && brightness >= (localBackground ? 60 : 90)) {
       paper[index] = 1;
-      histogram[gray[index]]++;
+      if (!localBackground) histogram[gray[index]]++;
       neutralCount++;
     }
   }
-  if (neutralCount < 45) return { corners: [], paper: false, gray, ink: null };
+  const dimPaper = dimNeutral >= Math.max(45, gray.length * .004);
+  if (neutralCount < 45) return { corners: [], paper: false, gray, ink: null, dimPaper };
 
   let highlight = 255;
   let samples = 0;
-  for (; highlight > 90; highlight--) {
+  for (; !localBackground && highlight > 90; highlight--) {
     samples += histogram[highlight];
     if (samples >= neutralCount * .18) break;
   }
@@ -39,22 +43,31 @@ export function findCardCorners({ data, width, height }, { shadow = false, sourc
     const r = data[p], g = data[p + 1], b = data[p + 2];
     // An exposure boost also strengthens warm skin tones beside the printed index.
     const redGreenLimit = shadow ? Math.min(170, r * .60) : 170;
-    red[i] = Number(r - g > redLimit && r > b * 1.13 && g < redGreenLimit);
-    ink[i] = Number(gray[i] < darkLimit || red[i]);
-    if (gray[i] < lightLimit || red[i]) paper[i] = 0;
+    if (localBackground) {
+      const local = localBackground[i];
+      const delta = local - gray[i];
+      const warmSurface = r - g > 10 && g - b > Math.max(8, (r - g) * .35);
+      red[i] = Number(!warmSurface && r - g > redLimit && g < r * .73 && delta >= 13);
+      ink[i] = Number(!warmSurface && local >= 60 && (delta >= Math.max(16, local * .20) || red[i]));
+      if (ink[i] || warmSurface) paper[i] = 0;
+    } else {
+      red[i] = Number(r - g > redLimit && r > b * 1.13 && g < redGreenLimit);
+      ink[i] = Number(gray[i] < darkLimit || red[i]);
+      if (gray[i] < lightLimit || red[i]) paper[i] = 0;
+    }
   }
 
   const glyphs = findGlyphs(ink.slice(), red, width, height);
   const corners = new Map();
   for (const rotation of searchRotations) {
     const viewGlyphs = glyphs.map(glyph => projectGlyph(glyph, width, rotation));
-    for (const corner of findUprightCorners(viewGlyphs, paper, sourceGray ?? gray, width, height, rotation)) {
+    for (const corner of findUprightCorners(viewGlyphs, paper, sourceGray ?? gray, width, height, rotation, Boolean(localBackground))) {
       const key = `${corner.rank.id}/${corner.suit.id}`;
       if (!corners.has(key) || corner.quality > corners.get(key).quality) corners.set(key, corner);
     }
   }
   const ordered = [...corners.values()].sort((a, b) => b.quality - a.quality);
-  return { corners: ordered.slice(0, 12), paper: true, gray, ink };
+  return { corners: ordered.slice(0, 12), paper: true, gray, ink, dimPaper };
 }
 
 export function cardRotation(angle) {
@@ -66,14 +79,15 @@ const searchRotations = Array.from({ length: 48 }, (_, step) => step)
   .filter(step => step % 2 === 0 || step % 3 === 0)
   .map(step => cardRotation(step * Math.PI / 24));
 
-export function projectGlyph(glyph, frameWidth, { cos, sin }) {
-  if (sin === 0 && cos === 1 && !glyph.parts) return glyph;
+export function projectGlyph(glyph, frameWidth, { cos, sin, shear = 0 }) {
+  if (sin === 0 && cos === 1 && !shear && !glyph.parts) return glyph;
   let x = Infinity, y = Infinity, right = -Infinity, bottom = -Infinity;
   for (const part of glyph.parts ?? [glyph]) {
     for (const i of part.outline ?? part.pixels) {
       const sourceX = i % frameWidth, sourceY = (i / frameWidth) | 0;
-      const viewX = Math.round(sourceX * cos + sourceY * sin);
-      const viewY = Math.round(-sourceX * sin + sourceY * cos);
+      const alignedX = sourceX * cos + sourceY * sin;
+      const viewX = Math.round(alignedX);
+      const viewY = Math.round(-sourceX * sin + sourceY * cos - shear * alignedX);
       x = Math.min(x, viewX);
       y = Math.min(y, viewY);
       right = Math.max(right, viewX);
@@ -81,6 +95,35 @@ export function projectGlyph(glyph, frameWidth, { cos, sin }) {
     }
   }
   return { ...glyph, x, y, right, bottom, w: right - x + 1, h: bottom - y + 1 };
+}
+
+// Estimate the slope of the paper edge above the index in candidate coordinates.
+export function cardTopShear(gray, width, height, { rank, rotation: { cos, sin } }) {
+  const center = (rank.x + rank.right) / 2;
+  const step = Math.max(2, Math.round(rank.h * .07));
+  const left = rank.x - step, right = rank.right + step;
+  const pixel = (x, y) => {
+    const px = Math.round(x * cos - y * sin), py = Math.round(x * sin + y * cos);
+    return px >= 0 && px < width && py >= 0 && py < height ? gray[py * width + px] : NaN;
+  };
+  let slope = 0, best = 0;
+  for (const candidate of [0, -.12, .12, -.24, .24, -.36, .36]) {
+    for (let y = rank.y - step * 2; y > rank.y - rank.h; y -= step) {
+      let positive = 0, negative = 0, total = 0;
+      for (let n = 0; n < 9; n++) {
+        const x = left + (right - left) * n / 8;
+        const line = y + (x - center) * candidate;
+        const delta = pixel(x, line + step) - pixel(x, line - step);
+        if (delta >= 15) positive++;
+        if (delta <= -15) negative++;
+        if (Number.isFinite(delta)) total += delta;
+      }
+      if (Math.max(positive, negative) < 8) continue;
+      const score = Math.abs(total) * (1 - Math.abs(candidate) * .18);
+      if (score > best) { best = score; slope = candidate; }
+    }
+  }
+  return slope;
 }
 
 // A rotation's extremes on each source row can only be at either end of the ink.
@@ -101,7 +144,7 @@ function projectionOutline(pixels, width, top, height) {
   return outline;
 }
 
-function findUprightCorners(glyphs, paper, gray, width, height, rotation) {
+function findUprightCorners(glyphs, paper, gray, width, height, rotation, localContrast) {
   const doubleRanks = [];
   const digitParts = new Set();
   // A printed 10 often consists of two disconnected glyphs.
@@ -157,8 +200,9 @@ function findUprightCorners(glyphs, paper, gray, width, height, rotation) {
     const partial = light < .68 || Math.min(sides[0], sides[1]) < .38;
     if (partial) {
       // The index can be intact while a finger covers one side or the paper below it.
-      if (light < .44 || Math.max(sides[0], sides[1]) < .68 || Math.max(sides[2], sides[3]) < .67) continue;
-      if (gap >= 2 && lightAt(left, rank.bottom + 1, right + 1, suit.y) < .52) continue;
+      if (light < .44 || Math.max(sides[0], sides[1]) < .68) continue;
+      if (Math.max(sides[2], sides[3]) < (localContrast ? .45 : .67)) continue;
+      if (gap >= 2 && lightAt(left, rank.bottom + 1, right + 1, suit.y) < (localContrast ? .43 : .52)) continue;
     }
 
     const edgeOffset = Math.max(4, Math.round(rank.h * .85));
