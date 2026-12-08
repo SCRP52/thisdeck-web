@@ -84,6 +84,27 @@ export function cameraContentRegion({ data, width, height }) {
   return columns ? { x: start, y: 0, width: active, height } : { x: 0, y: start, width, height: active };
 }
 
+export function createCameraRegionTracker(width, height) {
+  const tolerance = Math.ceil(Math.max(width, height) / 96);
+  const close = (a, b) => Math.abs(a.x - b.x) <= tolerance && Math.abs(a.y - b.y) <= tolerance &&
+    Math.abs(a.x + a.width - b.x - b.width) <= tolerance && Math.abs(a.y + a.height - b.y - b.height) <= tolerance;
+  let accepted, pending;
+  const full = region => region.width === width && region.height === height;
+  return {
+    update(next) {
+      if (accepted && close(accepted, next)) {
+        pending = null;
+      } else if (!accepted || (full(accepted) && !full(next)) || (pending && close(pending, next))) {
+        accepted = next;
+        pending = null;
+      } else {
+        pending = next;
+      }
+      return accepted;
+    },
+  };
+}
+
 export function previewFrameBounds(width, height, viewWidth, viewHeight) {
   const scale = Math.min(viewWidth / width, viewHeight / height);
   return {

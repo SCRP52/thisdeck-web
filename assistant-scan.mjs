@@ -2,9 +2,9 @@ import { alignedCornerMotion, cardCornerPose, createCardMemory, createStableCard
 import { cardRotation, cardTopShear, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=58';
 import { cardIndexShapes } from './assistant-card-shapes.mjs?v=40';
 import { choosePacketFace } from './assistant-packet.mjs?v=42';
-import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=62';
-import { cameraContentRegion, cameraDetailRegion, cameraScanSize, enableContinuousFocus,
-  isFullHd, previewFrameBounds, previewRegionBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=61';
+import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=63';
+import { cameraContentRegion, cameraDetailRegion, cameraScanSize, createCameraRegionTracker, enableContinuousFocus,
+  isFullHd, previewFrameBounds, previewRegionBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=63';
 import { brightenCardShadows, cardFrameLuminance, localCardBackground, sharpenCardFrame, sourceSuitContrast } from './assistant-detail.mjs?v=57';
 
 const $ = id => document.getElementById(id);
@@ -41,6 +41,7 @@ let unreadableSince;
 let firstFrameSeen;
 let videoSize;
 let nextContentCheck;
+let cameraRegionTracker;
 let previewBounds;
 let readRegion;
 let ownedFullscreen;
@@ -177,7 +178,7 @@ function compareMasks(a, b) {
   return best;
 }
 
-function glyphMask(frameWidth, glyph, { cos, sin, shear = 0 }, mirrored, widthFactor = 1) {
+function glyphMask(frameWidth, glyph, { cos, sin, shear = 0 }, mirrored, widthFactor = 1, sampleOffset = 0) {
   const pixels = new Set();
   for (const part of glyph.parts ?? [glyph]) for (const pixel of part.pixels) pixels.add(pixel);
   const mask = new Uint8Array(32 * 40);
@@ -186,9 +187,9 @@ function glyphMask(frameWidth, glyph, { cos, sin, shear = 0 }, mirrored, widthFa
   const width = Math.round(glyph.w * scaleX), height = Math.round(glyph.h * scale);
   const left = Math.floor((32 - width) / 2), top = Math.floor((40 - height) / 2);
   for (let y = 0; y < height; y++) {
-    const viewY = glyph.y + Math.min(glyph.h - 1, Math.floor(y / scale));
+    const viewY = glyph.y + Math.min(glyph.h - 1, Math.floor((y + sampleOffset) / scale));
     for (let x = 0; x < width; x++) {
-      const offset = Math.min(glyph.w - 1, Math.floor(x / scaleX));
+      const offset = Math.min(glyph.w - 1, Math.floor((x + sampleOffset) / scaleX));
       const viewX = mirrored ? glyph.right - offset : glyph.x + offset;
       const alignedY = viewY + shear * viewX;
       const sourceX = Math.round(viewX * cos - alignedY * sin);
@@ -414,6 +415,51 @@ function hasNeutralInk(glyph, source) {
   return samples >= 16 && neutral >= samples * .82;
 }
 
+function readShadowedBlackIndex(width, corner) {
+  const upright = uprightCorner(width, corner, .05);
+  const rotations = [0, -.075, .075].map(correction => cardRotation(upright.rotation.angle + correction));
+  // Check the edge and center of each sample to keep fine ink strokes through resampling.
+  const sampleOffsets = [0, .5];
+  const suitReads = [];
+  for (const rotation of rotations) {
+    const suit = projectGlyph(corner.suit, width, rotation);
+    for (const offset of sampleOffsets) {
+      const [first, second] = matchShapes(glyphMask(width, suit, rotation, false, 1, offset), suitCanvases, ['S', 'C']);
+      suitReads.push({ ...first, rotation, gap: first.score - second.score });
+    }
+  }
+  const agreeingSuits = suitReads.filter(read => read.score >= .74 && read.gap >= .022);
+  const [firstSuit] = agreeingSuits;
+  if (new Set(agreeingSuits.map(read => read.rotation)).size < 2 ||
+    suitReads.some(read => read.label !== firstSuit.label && read.gap >= .023)) return null;
+  const strongSuit = agreeingSuits.some(read => read.score >= .75 && read.gap >= .04);
+  const consistentSuit = suitReads.every(read => read.label === firstSuit.label && read.score >= .73) &&
+    suitReads.reduce((sum, read) => sum + read.gap, 0) >= .14;
+  if (!strongSuit && !consistentSuit) return null;
+  const rankReads = [];
+  for (const rotation of rotations) {
+    const rank = projectGlyph(corner.rank, width, rotation);
+    for (const mirrored of [false, true]) {
+      for (const offset of sampleOffsets) {
+        const reading = readRank(glyphMask(width, rank, rotation, mirrored, 1, offset), rank);
+        if (reading && reading.score >= .50 && (reading.score >= .60 || reading.gap >= .085)) {
+          rankReads.push({ ...reading, mirrored, rotation });
+        }
+      }
+    }
+  }
+  rankReads.sort((a, b) => b.score - a.score);
+  const [rank] = rankReads;
+  if (!rank || rankReads.some(read => read.label !== rank.label && rank.score - read.score < .13)) return null;
+  if (!strongSuit) {
+    const matchingRanks = rankReads.filter(read => read.label === rank.label && read.mirrored === rank.mirrored);
+    if (new Set(matchingRanks.map(read => read.rotation)).size < 2) return null;
+  }
+  const suit = Math.max(...agreeingSuits.map(read => read.score));
+  return { rank: rank.label, suit: firstSuit.label, score: (rank.score + suit) / 2,
+    suitScore: suit, mirrored: rank.mirrored, shadowRecovery: true };
+}
+
 function readPacketCorners(corners, gray, width, height, mode, source) {
   const reads = [];
   for (const corner of corners) {
@@ -451,6 +497,19 @@ function readPacketCorners(corners, gray, width, height, mode, source) {
         ? readTiltedCorner(width, height, gray, corner) : null);
       if (card) reads.push({ card, corner: { ...corner, mirrored: card.mirrored },
         score: corner.quality + card.score * .45 - .04, contrast, corrected: true });
+    }
+  }
+  if (!reads.length && mode && mode !== 'sharpness') {
+    for (const corner of corners.slice(0, 3)) {
+      if (corner.partial || corner.rank.double || corner.rank.h < 17 ||
+        Math.min(corner.leftEdge, corner.rightEdge) > .51 || !hasNeutralInk(corner.rank, source) ||
+        !hasNeutralInk(corner.suit, source)) continue;
+      const contrast = sourceSuitContrast(gray, width, height, corner);
+      const rankContrast = sourceSuitContrast(gray, width, height, { suit: corner.rank, rotation: corner.rotation });
+      if (Math.min(contrast, rankContrast) < .79) continue;
+      const card = readShadowedBlackIndex(width, corner);
+      if (card) reads.push({ card, corner: { ...corner, mirrored: card.mirrored },
+        score: corner.quality + card.score * .45 - .08, contrast, corrected: true });
     }
   }
   return { ...choosePacketFace(reads, { gray, width, height }), candidates: reads.length, corners: corners.length };
@@ -596,6 +655,7 @@ export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: fram
     corrected: best?.corrected,
     mirrorRecovery: best?.card.recoveredMirror || undefined,
     separatedDigits: best?.card.separatedDigits,
+    shadowRecovery: best?.card.shadowRecovery,
     partial: best?.corner.partial,
     contrast: best?.contrast,
   };
@@ -852,9 +912,10 @@ function scanLoop() {
         cameraError(runNumber, 'video-frame', { name: 'CameraBelowFullHd' });
         return;
       }
-      nextContentCheck = now + 700;
-      const region = contentFromVideo(video, width, height);
-      const changed = resized || Object.keys(region).some(key => Math.abs(region[key] - videoSize.region[key]) > 12);
+      nextContentCheck = now + (resized ? 160 : 700);
+      if (resized) cameraRegionTracker = createCameraRegionTracker(width, height);
+      const region = cameraRegionTracker.update(contentFromVideo(video, width, height));
+      const changed = resized || region !== videoSize.region;
       if (changed) {
         const { scanWidth, scanHeight } = cameraScanSize(region.width, region.height);
         scanLog?.event(!firstFrameSeen ? 'video.first-frame' : resized ? 'video.resized' : 'video.content-region', {
@@ -876,7 +937,7 @@ function scanLoop() {
       const frame = videoSize.region;
       ctx.drawImage(video, frame.x, frame.y, frame.width, frame.height, 0, 0, capture.width, capture.height);
       const { card: found, pose, motion, paper, ambiguous, corners, candidates, adjustment, corrected, nativeDetail,
-        mirrorRecovery, separatedDigits, partial, contrast, bounds, strong } =
+        mirrorRecovery, separatedDigits, shadowRecovery, partial, contrast, bounds, strong } =
         scanCardFrame(capture, previousScanPixels, undefined, { video, region: frame });
       const accepted = stableCardGate.update(found, motion, now, { pose, strong, allowMiss: paper && !ambiguous });
       renderCard(now, accepted, bounds);
@@ -887,7 +948,7 @@ function scanLoop() {
       scanPhase(phase, { scope: 'full', corners, candidates, card: accepted ? accepted.rank + accepted.suit : undefined,
         candidate: found && !accepted ? found.rank + found.suit : undefined,
         indexRegion: accepted && bounds ? Object.fromEntries(Object.entries(bounds).map(([key, value]) => [key, Math.round(value)])) : undefined,
-        adjustment, corrected, nativeDetail, mirrorRecovery, separatedDigits, partial: partial || undefined,
+        adjustment, corrected, nativeDetail, mirrorRecovery, separatedDigits, shadowRecovery, partial: partial || undefined,
         contrast: contrast == null ? undefined : Math.round(contrast * 100),
         motion: found ? (Number.isFinite(motion) ? Math.round(motion) : 'new-or-shifted') : undefined });
       scanLog?.frame(phase, performance.now() - now);
