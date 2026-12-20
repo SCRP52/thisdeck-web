@@ -1,4 +1,4 @@
-export const assistantBuild = '63';
+export const assistantBuild = '64';
 const archivePrefix = 'thisdeck-assistant-scan-v1:';
 export const savedScanLimit = 5;
 const startupEvents = new Set(['session.start', 'camera.opened', 'camera.focus', 'video.first-frame']);
@@ -40,6 +40,7 @@ export function createScanLog({ now = () => Date.now(), maxEntries = 220, archiv
   let processingTotal = 0;
   let processingMax = 0;
   let phases = {};
+  let symbolOutcomes = {};
   let previousFlush = started;
   let nextCheckpoint = started;
 
@@ -61,11 +62,13 @@ export function createScanLog({ now = () => Date.now(), maxEntries = 220, archiv
       averageProcessingMs: Math.round(processingTotal / frames),
       slowestProcessingMs: Math.round(processingMax),
       outcomes: phases,
+      symbolOutcomes,
     });
     frames = 0;
     processingTotal = 0;
     processingMax = 0;
     phases = {};
+    symbolOutcomes = {};
     previousFlush = now();
   }
 
@@ -83,9 +86,12 @@ export function createScanLog({ now = () => Date.now(), maxEntries = 220, archiv
   return {
     id,
     event,
-    frame(phase, processingMs) {
+    frame(phase, processingMs, symbols) {
       frames++;
       phases[phase] = (phases[phase] ?? 0) + 1;
+      const parts = !symbols ? 'noReadout' : symbols.rank && symbols.suit ? 'both'
+        : symbols.rank ? 'rankOnly' : symbols.suit ? 'suitOnly' : 'neither';
+      symbolOutcomes[parts] = (symbolOutcomes[parts] ?? 0) + 1;
       processingTotal += processingMs;
       processingMax = Math.max(processingMax, processingMs);
       if (now() - previousFlush >= 1000) flush();

@@ -51,6 +51,8 @@
 .assistant-read-guide { position: absolute; box-sizing: border-box; border: 2px solid #f7596e; border-radius: 4px; pointer-events: none; }
 .assistant-live-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 64px; padding: 8px 12px; }
 .assistant-scan-status { margin: 0; color: #ddd; font-size: .82rem; }
+.assistant-symbols { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 5px; color: #bbb; font-size: .82rem; }
+.assistant-symbols strong { margin-left: 3px; color: #fff; min-width: 1ch; display: inline-block; }
 .assistant-readout { display: flex; align-items: baseline; gap: 8px; }
 .assistant-readout small { color: #bbb; font-size: .72rem; }
 .assistant-card-result { display: block; color: #fff; font-size: clamp(1rem, 4vw, 1.35rem); font-weight: 650; letter-spacing: .04em; }
