@@ -213,7 +213,7 @@ export function createIndexTracker(gray, { x: left = 0, y: top = 0, width, heigh
   };
 }
 
-export function createCardCapture({ holdMs = 200, retryMs = 750, pauseMs = 650 } = {}) {
+export function createCardCapture({ holdMs = 200, retryMs = 750, pauseMs = 300 } = {}) {
   let pending = null;
   let confirmed = null;
   let anchor = null;
