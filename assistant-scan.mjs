@@ -1,8 +1,8 @@
-import { alignedCornerMotion, cardCornerPose, createCardMemory, createStableCardGate, scanRecoveryState } from './assistant-scan-logic.mjs?v=62';
+import { alignedCornerMotion, cardCornerPose, createCardMemory, createStableCardGate, scanRecoveryState } from './assistant-scan-logic.mjs?v=65';
 import { cardRotation, cardTopShear, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=58';
 import { cardIndexShapes } from './assistant-card-shapes.mjs?v=40';
 import { choosePacketFace } from './assistant-packet.mjs?v=42';
-import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=64';
+import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=65';
 import { cameraContentRegion, cameraDetailRegion, cameraScanSize, createCameraRegionTracker, enableContinuousFocus,
   isFullHd, previewFrameBounds, previewRegionBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=63';
 import { brightenCardShadows, cardFrameLuminance, localCardBackground, sharpenCardFrame, sourceSuitContrast } from './assistant-detail.mjs?v=57';
@@ -605,7 +605,8 @@ export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: fram
     if (!read.best && !read.ambiguous) {
       if (!attempted) {
         // Alternate the recovery passes so each frame gets at most one extra search.
-        const passes = normal.dimPaper ? ['contrast', ...recoveryOrder] : recoveryOrder;
+        const passes = normal.dimPaper ? ['contrast', ...recoveryOrder] :
+          [...recoveryOrder, 'contrast'];
         const next = passes.indexOf(previous?.attempted) + 1;
         attempted = passes[next % passes.length];
         if (native) {
@@ -649,6 +650,8 @@ export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: fram
   const motion = pose ? alignedCornerMotion(observed?.gray, gray, region, observed?.pose, pose, observed?.region) : 0;
   if (pose) history.set(observedCornerKey, { gray, pose, region });
   else if (ambiguous || !paper) history.delete(observedCornerKey);
+  const inkContrast = best?.contrast ?? (best && !originalDetail
+    ? sourceSuitContrast(gray, width, height, best.corner) : null);
   const recovered = best && !originalDetail && read.mode;
   const recoveryState = scanRecoveryState(previous, attempted, recovered, !best && paper && !ambiguous);
   history.set(width, { ...recoveryState, card: best?.card, recoveryOrder });
@@ -661,12 +664,16 @@ export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: fram
     bounds,
     strong: Boolean(best && !originalDetail && !best.corrected && !read.mode && !best.corner.partial && candidates === 1 && best.card.score >= .85 &&
       best.card.suitScore >= .82 && best.card.score * 2 - best.card.suitScore >= .82 &&
-      sourceSuitContrast(gray, width, height, best.corner) >= .55),
+      inkContrast >= .55),
+    reliable: Boolean(best && candidates === 1 && !best.corner.partial && !best.card.shadowRecovery &&
+      best.card.suitScore >= .78 && best.card.score * 2 - best.card.suitScore >= .66 &&
+      inkContrast >= .60),
     paper,
     ambiguous,
     corners: read.corners,
     candidates,
     adjustment: read.mode,
+    attemptedAdjustment: attempted,
     nativeDetail: Boolean(originalDetail) || undefined,
     corrected: best?.corrected,
     mirrorRecovery: best?.card.recoveredMirror || undefined,
@@ -960,10 +967,10 @@ function scanLoop() {
       const ctx = capture.getContext('2d', { willReadFrequently: true });
       const frame = videoSize.region;
       ctx.drawImage(video, frame.x, frame.y, frame.width, frame.height, 0, 0, capture.width, capture.height);
-      const { card: found, symbols, pose, motion, paper, ambiguous, corners, candidates, adjustment, corrected, nativeDetail,
-        mirrorRecovery, separatedDigits, shadowRecovery, partial, contrast, bounds, strong } =
+      const { card: found, symbols, pose, motion, paper, ambiguous, corners, candidates, adjustment, attemptedAdjustment, corrected, nativeDetail,
+        mirrorRecovery, separatedDigits, shadowRecovery, partial, contrast, bounds, strong, reliable } =
         scanCardFrame(capture, previousScanPixels, undefined, { video, region: frame });
-      const accepted = stableCardGate.update(found, motion, now, { pose, strong, allowMiss: paper && !ambiguous });
+      const accepted = stableCardGate.update(found, motion, now, { pose, strong, reliable, allowMiss: paper && !ambiguous });
       renderCard(now, accepted, bounds);
       renderSymbols(symbols);
       if (found || ambiguous || !paper) unreadableSince = undefined;
@@ -973,11 +980,12 @@ function scanLoop() {
       scanPhase(phase, { scope: 'full', corners, candidates, card: accepted ? accepted.rank + accepted.suit : undefined,
         candidate: found && !accepted ? found.rank + found.suit : undefined,
         rankRead: symbols?.rank ?? null, suitRead: symbols?.suit ?? null,
+        confirmation: stableCardGate.confirmation, reliable: found ? reliable : undefined,
         indexRegion: accepted && bounds ? Object.fromEntries(Object.entries(bounds).map(([key, value]) => [key, Math.round(value)])) : undefined,
-        adjustment, corrected, nativeDetail, mirrorRecovery, separatedDigits, shadowRecovery, partial: partial || undefined,
+        adjustment, attemptedAdjustment, corrected, nativeDetail, mirrorRecovery, separatedDigits, shadowRecovery, partial: partial || undefined,
         contrast: contrast == null ? undefined : Math.round(contrast * 100),
         motion: found ? (Number.isFinite(motion) ? Math.round(motion) : 'new-or-shifted') : undefined });
-      scanLog?.frame(phase, performance.now() - now, symbols);
+      scanLog?.frame(phase, performance.now() - now, symbols, attemptedAdjustment);
       if (accepted) updateStatus('Đã nhận diện', 'Card recognized');
       else if (ambiguous) updateStatus('Ép vuông bộ bài để lộ một góc', 'Square the deck so only one corner is visible');
       else if (found) updateStatus('Đang xác nhận lá bài', 'Confirming the card');

@@ -75,12 +75,20 @@ export function alignedCornerMotion(previous, current, currentRegion, from, to, 
   return Math.min(raw, residual + Math.abs(brightness) * .12);
 }
 
+function isStationaryCorner(from, to) {
+  if (!from?.span || !to?.span) return false;
+  const scale = to.span / from.span;
+  return Math.hypot(to.x - from.x, to.y - from.y) <= Math.max(6, Math.min(16, from.span * .35)) &&
+    scale >= .88 && scale <= 1.14 && from.downX * to.downX + from.downY * to.downY >= .985;
+}
+
 export function createStableCardGate({ maxMotion = 7, minFrames = 3, minDuration = 200, maxGap = 320, voteWindow = 650, maxMisses = 1 } = {}) {
   const votes = [];
   let origin;
   let lastSeen;
   let misses;
   let settled;
+  let confirmation;
 
   function reset() {
     votes.length = 0;
@@ -88,10 +96,13 @@ export function createStableCardGate({ maxMotion = 7, minFrames = 3, minDuration
     lastSeen = undefined;
     misses = 0;
     settled = false;
+    confirmation = undefined;
   }
 
   return {
-    update(card, motion, now, { pose, allowMiss = false, strong = false } = {}) {
+    get confirmation() { return confirmation; },
+    update(card, motion, now, { pose, allowMiss = false, strong = false, reliable = false } = {}) {
+      confirmation = undefined;
       if (!card) {
         if (allowMiss && votes.length && misses < maxMisses && now - lastSeen <= maxGap) {
           misses++;
@@ -108,14 +119,20 @@ export function createStableCardGate({ maxMotion = 7, minFrames = 3, minDuration
       if (!votes.length) origin = pose;
       lastSeen = now;
       const previous = votes.at(-1);
-      const quick = !misses && strong && previous?.strong && motion <= 8 && now - previous.at >= 35 &&
-        votes.every(vote => vote.key === key);
+      const matchesTrack = previous?.key === key && votes.every(vote => vote.key === key);
+      const quick = matchesTrack && !misses && strong && previous.strong && motion <= 8 && now - previous.at >= 35 &&
+        (!pose || isStationaryCorner(previous.pose, pose));
+      // A brief unreadable frame is common at lower scan rates. Require two complete readings
+      // on the same stationary corner and the full hold time before accepting this pair.
+      const held = matchesTrack && misses <= 1 && reliable && previous.reliable && motion <= 8 &&
+        now - previous.at >= minDuration && isStationaryCorner(previous.pose, pose);
       misses = 0;
-      votes.push({ key, at: now, strong });
+      votes.push({ key, at: now, strong, reliable, pose });
       const matching = votes.filter(vote => vote.key === key);
-      if (!quick && (matching.length < minFrames || matching.length * 2 <= votes.length ||
+      if (!quick && !held && (matching.length < minFrames || matching.length * 2 <= votes.length ||
           now - matching[0].at < minDuration)) return null;
       settled = true;
+      confirmation = quick ? 'strong-pair' : held ? 'stationary-pair' : 'multi-frame';
       return card;
     },
     reset,
