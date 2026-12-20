@@ -1,4 +1,4 @@
-const cacheName = 'stack-solver-v68';
+const cacheName = 'stack-solver-v69';
 const assets = ['./', './index.html', './assets/stack-trainer-logo.png', './app.css?v=33', './app.css?v=35', './app.css?v=36', './app.mjs', './i18n.mjs', './solver.mjs', './presets.mjs', './worker.mjs',
   './app.mjs?v=35', './solver.mjs?v=35', './worker.mjs?v=35', './i18n.mjs?v=35', './route-replay.mjs?v=35',
   './trainer.html', './trainer.css?v=33', './trainer.css?v=34', './trainer.css?v=35', './trainer.css?v=36', './trainer.css?v=45', './trainer.css?v=48', './trainer.css?v=54', './trainer.css?v=64',
@@ -16,6 +16,7 @@ const assets = ['./', './index.html', './assets/stack-trainer-logo.png', './app.
   './assistant-scan.mjs?v=66', './assistant-diagnostics.mjs?v=66', './assistant-scan-logic.mjs?v=66', './trainer.css?v=66',
   './assistant-scan.mjs?v=67', './assistant-diagnostics.mjs?v=67', './assistant-scan-logic.mjs?v=67',
   './assistant-scan.mjs?v=68', './assistant-diagnostics.mjs?v=68', './assistant-scan-logic.mjs?v=68',
+  './assistant-scan.mjs?v=69', './assistant-diagnostics.mjs?v=69', './assistant-corners.mjs?v=69',
   './assistant-detail.mjs?v=49', './assistant-detail.mjs?v=50', './assistant-detail.mjs?v=52',
   './assistant-camera.mjs?v=45', './assistant-camera.mjs?v=46', './assistant-camera.mjs?v=47', './assistant-camera.mjs?v=48', './assistant-camera.mjs?v=52', './assistant-camera.mjs?v=54', './assistant-camera.mjs?v=55',
   './assistant-scan-logic.mjs?v=39', './assistant-scan-logic.mjs?v=46', './assistant-scan-logic.mjs?v=48', './assistant-scan-logic.mjs?v=55', './assistant-scan-logic.mjs?v=56',

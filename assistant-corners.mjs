@@ -1,5 +1,6 @@
 // Find rank and suit shapes by their spacing, without assuming a fixed card size.
-export function findCardCorners({ data, width, height }, { shadow = false, sourceGray, localBackground } = {}) {
+export function findCardCorners({ data, width, height }, { shadow = false, sourceGray, localBackground, localInkRatio = .20 } = {}) {
+  const strongLocalContrast = localInkRatio > .20;
   const gray = localBackground ? sourceGray : new Uint8Array(width * height);
   const red = new Uint8Array(gray.length);
   const paper = new Uint8Array(gray.length);
@@ -47,8 +48,10 @@ export function findCardCorners({ data, width, height }, { shadow = false, sourc
       const local = localBackground[i];
       const delta = local - gray[i];
       const warmSurface = r - g > 10 && g - b > Math.max(8, (r - g) * .35);
-      red[i] = Number(!warmSurface && r - g > redLimit && g < r * .73 && delta >= 13);
-      ink[i] = Number(!warmSurface && local >= 60 && (delta >= Math.max(16, local * .20) || red[i]));
+      const strokeContrast = Math.max(16, local * localInkRatio);
+      red[i] = Number(!warmSurface && r - g > redLimit && g < r * .73 &&
+        delta >= (strongLocalContrast ? strokeContrast : 13));
+      ink[i] = Number(!warmSurface && local >= 60 && (delta >= strokeContrast || red[i]));
       if (ink[i] || warmSurface) paper[i] = 0;
     } else {
       red[i] = Number(r - g > redLimit && r > b * 1.13 && g < redGreenLimit);

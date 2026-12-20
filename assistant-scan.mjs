@@ -1,8 +1,8 @@
 import { aceFourShape, alignedCornerMotion, cardCornerPose, createCardCapture, createCardMemory, createIndexTracker, scanRecoveryState } from './assistant-scan-logic.mjs?v=68';
-import { cardRotation, cardTopShear, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=58';
+import { cardRotation, cardTopShear, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=69';
 import { cardIndexShapes } from './assistant-card-shapes.mjs?v=40';
 import { choosePacketFace } from './assistant-packet.mjs?v=42';
-import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=68';
+import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=69';
 import { cameraContentRegion, cameraDetailRegion, cameraScanSize, createCameraRegionTracker, enableContinuousFocus,
   isFullHd, previewFrameBounds, previewRegionBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=63';
 import { brightenCardShadows, cardFrameLuminance, localCardBackground, sharpenCardFrame, sourceSuitContrast } from './assistant-detail.mjs?v=57';
@@ -589,11 +589,13 @@ function readPacketCorners(corners, gray, width, height, mode, source) {
 }
 
 function readAdjustedCorners(pixels, gray, mode, filterCorners = corners => corners) {
-  if (mode === 'contrast') {
+  if (mode === 'contrast' || mode === 'contrast-strong') {
     const { width, height } = pixels;
     const localBackground = localCardBackground(gray, width, height);
-    const { corners, paper } = findCardCorners(pixels, { localBackground, sourceGray: gray });
-    return { ...readPacketCorners(filterCorners(corners), gray, width, height, mode, pixels.data), paper, mode };
+    // Reject weaker pixels that can join the two printed symbols under shadow.
+    const localInkRatio = mode === 'contrast-strong' ? .38 : undefined;
+    const { corners, paper } = findCardCorners(pixels, { localBackground, sourceGray: gray, localInkRatio });
+    return { ...readPacketCorners(filterCorners(corners), gray, width, height, 'contrast', pixels.data), paper, mode };
   }
   const shadow = mode !== 'sharpness';
   let adjusted = shadow ? brightenCardShadows(pixels, gray) : sharpenCardFrame(pixels, gray);
@@ -664,8 +666,8 @@ export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: fram
     if (!read.best && !read.ambiguous) {
       if (!attempted) {
         // Alternate the recovery passes so each frame gets at most one extra search.
-        const passes = normal.dimPaper ? ['contrast', ...recoveryOrder] :
-          [...recoveryOrder, 'contrast'];
+        const passes = normal.dimPaper ? ['contrast', ...recoveryOrder, 'contrast-strong'] :
+          [...recoveryOrder, 'contrast', 'contrast-strong'];
         const next = passes.indexOf(previous?.attempted) + 1;
         attempted = passes[next % passes.length];
         if (native) {
