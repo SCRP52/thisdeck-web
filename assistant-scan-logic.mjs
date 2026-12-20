@@ -18,6 +18,42 @@ export function scanRecoveryState(previous, attempted, successful, canRetry) {
   return { attempted };
 }
 
+// A has two legs below the crossbar. A closed 4 can look like an A above that bar,
+// but ends in a single stem. Use only clear evidence from several lower rows.
+export function aceFourShape(mask) {
+  const width = 32, height = 40;
+  let left = width, right = -1, top = height, bottom = -1;
+  const rows = [];
+  for (let y = 0; y < height; y++) {
+    let start = width, end = -1, longest = 0, run = 0, count = 0;
+    for (let x = 0; x < width; x++) {
+      if (mask[y * width + x]) {
+        start = Math.min(start, x);
+        end = x;
+        longest = Math.max(longest, ++run);
+        count++;
+      } else run = 0;
+    }
+    rows.push({ start, end, longest, count });
+    if (!count) continue;
+    left = Math.min(left, start); right = Math.max(right, end);
+    top = Math.min(top, y); bottom = y;
+  }
+  const inkWidth = right - left + 1, inkHeight = bottom - top + 1;
+  if (inkWidth < 12 || inkHeight < 20) return null;
+  const center = (left + right) / 2;
+  const between = (a, b) => rows.slice(top + Math.ceil(inkHeight * a), top + Math.floor(inkHeight * b));
+  const feet = between(.80, .95);
+  const twoLegs = row => row.start <= left + inkWidth * .36 && row.end >= right - inkWidth * .36 &&
+    row.end - row.start + 1 - row.count >= inkWidth * .20;
+  if (feet.filter(twoLegs).length >= Math.ceil(feet.length * .75)) return 'A';
+  const stem = row => row.count >= 2 && row.end - row.start + 1 <= inkWidth * .52;
+  const singleSide = feet.every(row => stem(row) && (row.start + row.end) / 2 > center + inkWidth * .08) ||
+    feet.every(row => stem(row) && (row.start + row.end) / 2 < center - inkWidth * .08);
+  const crossbar = between(.54, .81).filter(row => row.longest >= inkWidth * .72).length >= 2;
+  return singleSide && crossbar ? '4' : null;
+}
+
 export function cardCornerPose({ rank, suit, rotation: { cos, sin } }) {
   const x = (rank.x + rank.right + suit.x + suit.right) / 4;
   const y = (rank.y + rank.bottom + suit.y + suit.bottom) / 4;

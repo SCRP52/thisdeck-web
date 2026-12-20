@@ -1,8 +1,8 @@
-import { alignedCornerMotion, cardCornerPose, createCardCapture, createCardMemory, createIndexTracker, scanRecoveryState } from './assistant-scan-logic.mjs?v=67';
+import { aceFourShape, alignedCornerMotion, cardCornerPose, createCardCapture, createCardMemory, createIndexTracker, scanRecoveryState } from './assistant-scan-logic.mjs?v=68';
 import { cardRotation, cardTopShear, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=58';
 import { cardIndexShapes } from './assistant-card-shapes.mjs?v=40';
 import { choosePacketFace } from './assistant-packet.mjs?v=42';
-import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=67';
+import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=68';
 import { cameraContentRegion, cameraDetailRegion, cameraScanSize, createCameraRegionTracker, enableContinuousFocus,
   isFullHd, previewFrameBounds, previewRegionBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=63';
 import { brightenCardShadows, cardFrameLuminance, localCardBackground, sharpenCardFrame, sourceSuitContrast } from './assistant-detail.mjs?v=57';
@@ -253,6 +253,10 @@ function readRank(mask, glyph, widthFactor = 1) {
     : matchShapes(mask, rankCanvases, ranks);
   const [best, next] = matches;
   if (glyph.double && best.label !== '10') return null;
+  if (best.label === 'A' || best.label === '4') {
+    const shape = aceFourShape(mask);
+    if (shape && shape !== best.label) return null;
+  }
   const gap = best.score - next.score;
   const strongShape = glyph.double
     ? best.score >= .53 && gap >= .105
@@ -418,19 +422,21 @@ function readTiltedCorner(width, height, gray, corner) {
   return best;
 }
 
-function hasNeutralInk(glyph, source) {
+function hasNeutralInk(glyph, source, warm = false) {
   if (glyph.red || !source) return false;
   let samples = 0, neutral = 0;
+  const greenTolerance = warm ? 11 : 9;
+  const blueTolerance = warm ? 24 : 13;
   for (const part of glyph.parts ?? [glyph]) for (const pixel of part.pixels) {
     const i = pixel * 4;
     const r = source[i], g = source[i + 1], b = source[i + 2];
     samples++;
-    if (Math.max(r, g, b) <= 142 && r <= g + 9 && r <= b + 13 && g <= b + 18) neutral++;
+    if (Math.max(r, g, b) <= 142 && r <= g + greenTolerance && r <= b + blueTolerance && g <= b + 18) neutral++;
   }
   return samples >= 16 && neutral >= samples * .82;
 }
 
-function readShadowedBlackIndex(width, corner) {
+function readShadowedBlackIndex(width, corner, verifyAceFour = false) {
   const upright = uprightCorner(width, corner, .05);
   const rotations = [0, -.075, .075].map(correction => cardRotation(upright.rotation.angle + correction));
   // Check the edge and center of each sample to keep fine ink strokes through resampling.
@@ -456,7 +462,10 @@ function readShadowedBlackIndex(width, corner) {
     const rank = projectGlyph(corner.rank, width, rotation);
     for (const mirrored of [false, true]) {
       for (const offset of sampleOffsets) {
-        const reading = readRank(glyphMask(width, rank, rotation, mirrored, 1, offset), rank);
+        const mask = glyphMask(width, rank, rotation, mirrored, 1, offset);
+        const reading = readRank(mask, rank);
+        if (verifyAceFour && (!reading || !['A', '4'].includes(reading.label) ||
+          aceFourShape(mask) !== reading.label || readRankText(mask) !== reading.label)) continue;
         if (reading && reading.score >= .50 && (reading.score >= .60 || reading.gap >= .085)) {
           rankReads.push({ ...reading, mirrored, rotation });
         }
@@ -466,13 +475,13 @@ function readShadowedBlackIndex(width, corner) {
   rankReads.sort((a, b) => b.score - a.score);
   const [rank] = rankReads;
   if (!rank || rankReads.some(read => read.label !== rank.label && rank.score - read.score < .13)) return null;
-  if (!strongSuit) {
+  if (!strongSuit || verifyAceFour) {
     const matchingRanks = rankReads.filter(read => read.label === rank.label && read.mirrored === rank.mirrored);
     if (new Set(matchingRanks.map(read => read.rotation)).size < 2) return null;
   }
   const suit = Math.max(...agreeingSuits.map(read => read.score));
   return { rank: rank.label, suit: firstSuit.label, score: (rank.score + suit) / 2,
-    suitScore: suit, mirrored: rank.mirrored, shadowRecovery: true };
+    suitScore: suit, mirrored: rank.mirrored, shadowRecovery: true, verifiedAceFour: verifyAceFour || undefined };
 }
 
 function readRedIndexWithWeakEdges(width, corner) {
@@ -540,17 +549,25 @@ function readPacketCorners(corners, gray, width, height, mode, source) {
     }
   }
   if (!reads.length && mode && mode !== 'sharpness') {
-    for (const corner of corners.slice(0, 3)) {
-      if (corner.partial || corner.rank.double || corner.rank.h < 17 ||
-        Math.min(corner.leftEdge, corner.rightEdge) > .51 || !hasNeutralInk(corner.rank, source) ||
-        !hasNeutralInk(corner.suit, source)) continue;
+    const verifiedReads = [];
+    for (const [index, corner] of corners.slice(0, 6).entries()) {
+      const side = Math.min(corner.leftEdge, corner.rightEdge);
+      if (corner.partial || corner.rank.double || corner.rank.h < 17 || side > .76 ||
+        corner.rank.red || corner.suit.red) continue;
       const contrast = sourceSuitContrast(gray, width, height, corner);
       const rankContrast = sourceSuitContrast(gray, width, height, { suit: corner.rank, rotation: corner.rotation });
-      if (Math.min(contrast, rankContrast) < .79) continue;
-      const card = readShadowedBlackIndex(width, corner);
-      if (card) reads.push({ card, corner: { ...corner, mirrored: card.mirrored },
-        score: corner.quality + card.score * .45 - .08, contrast, corrected: true });
+      const usual = index < 3 && side <= .51 && Math.min(contrast, rankContrast) >= .79 &&
+        hasNeutralInk(corner.rank, source) && hasNeutralInk(corner.suit, source);
+      if (!usual && (typeof window.OCRAD !== 'function' || contrast < .78 || rankContrast < .63 ||
+        !hasNeutralInk(corner.rank, source, true) || !hasNeutralInk(corner.suit, source, true))) continue;
+      const card = readShadowedBlackIndex(width, corner, !usual);
+      if (card) {
+        const results = usual ? reads : verifiedReads;
+        results.push({ card, corner: { ...corner, mirrored: card.mirrored },
+          score: corner.quality + card.score * .45 - .08, contrast, corrected: true });
+      }
     }
+    if (!reads.length) reads.push(...verifiedReads);
   }
   if (!reads.length && typeof window.OCRAD === 'function' &&
     (mode === 'contrast' || mode === 'lighting' || mode === 'lighting+sharpness')) {
@@ -722,6 +739,7 @@ export function scanCardFrame(frame, history, region = { x: 0, y: 0, width: fram
     separatedDigits: best?.card.separatedDigits,
     shadowRecovery: best?.card.shadowRecovery,
     recoveredRedIndex: best?.card.recoveredRedIndex,
+    verifiedAceFour: best?.card.verifiedAceFour,
     partial: best?.corner.partial,
     contrast: best?.contrast,
   };
@@ -1009,7 +1027,7 @@ function scanForCard(video, now) {
   const frame = videoSize.region;
   ctx.drawImage(video, frame.x, frame.y, frame.width, frame.height, 0, 0, capture.width, capture.height);
   const { card, symbols, pose, paper, ambiguous, corners, candidates, adjustment, attemptedAdjustment, corrected, nativeDetail,
-    mirrorRecovery, separatedDigits, shadowRecovery, recoveredRedIndex, partial, contrast, bounds } =
+    mirrorRecovery, separatedDigits, shadowRecovery, recoveredRedIndex, verifiedAceFour, partial, contrast, bounds } =
     scanCardFrame(capture, previousScanPixels, undefined, { video, region: frame });
   if (card) {
     const source = previousScanPixels.get(observedCornerKey);
@@ -1024,7 +1042,7 @@ function scanForCard(video, now) {
     card ? 'provisional' : !corners ? 'no-index' : 'unreadable-index';
   scanPhase(phase, { scope: 'full', corners, candidates, candidate: card ? card.rank + card.suit : undefined,
     rankRead: symbols?.rank ?? null, suitRead: symbols?.suit ?? null,
-    adjustment, attemptedAdjustment, corrected, nativeDetail, mirrorRecovery, separatedDigits, shadowRecovery, recoveredRedIndex, partial: partial || undefined,
+    adjustment, attemptedAdjustment, corrected, nativeDetail, mirrorRecovery, separatedDigits, shadowRecovery, recoveredRedIndex, verifiedAceFour, partial: partial || undefined,
     contrast: contrast == null ? undefined : Math.round(contrast * 100) });
   scanLog?.frame(phase, performance.now() - now, symbols, attemptedAdjustment);
   if (ambiguous) updateStatus('Ép vuông bộ bài để lộ một góc', 'Square the deck so only one corner is visible');
