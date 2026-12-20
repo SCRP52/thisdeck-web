@@ -7,7 +7,7 @@
   <title>Stack Trainer</title>
   <link rel="icon" type="image/png" href="./assets/stack-trainer-logo.png">
   <link rel="stylesheet" href="./app.css?v=36">
-  <link rel="stylesheet" href="./trainer.css?v=64">
+  <link rel="stylesheet" href="./trainer.css?v=66">
 </head>
 <body class="trainer-page">
   <header class="header trainer-header">
@@ -266,6 +266,7 @@
               </div>
               <div class="assistant-readout">
                 <output id="assistant-card-result" class="assistant-card-result" aria-live="polite"></output>
+                <small id="assistant-pending-read" data-en="Tentative" hidden>Tạm đọc</small>
                 <small id="assistant-last-read" data-en="Last confirmed card" hidden>Lá đã đọc gần nhất</small>
               </div>
             </div>
@@ -276,6 +277,6 @@
   </main>
   <script src="./vendor/ocrad/ocrad.js" defer></script>
   <script type="module" src="./trainer.mjs?v=44"></script>
-  <script type="module" src="./assistant-scan.mjs?v=65"></script>
+  <script type="module" src="./assistant-scan.mjs?v=66"></script>
 </body>
 </html>

@@ -1,8 +1,8 @@
-import { alignedCornerMotion, cardCornerPose, createCardMemory, createStableCardGate, scanRecoveryState } from './assistant-scan-logic.mjs?v=65';
+import { alignedCornerMotion, cardCornerPose, createCardCapture, createCardMemory, createIndexTracker, scanRecoveryState } from './assistant-scan-logic.mjs?v=66';
 import { cardRotation, cardTopShear, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=58';
 import { cardIndexShapes } from './assistant-card-shapes.mjs?v=40';
 import { choosePacketFace } from './assistant-packet.mjs?v=42';
-import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=65';
+import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=66';
 import { cameraContentRegion, cameraDetailRegion, cameraScanSize, createCameraRegionTracker, enableContinuousFocus,
   isFullHd, previewFrameBounds, previewRegionBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=63';
 import { brightenCardShadows, cardFrameLuminance, localCardBackground, sharpenCardFrame, sourceSuitContrast } from './assistant-detail.mjs?v=57';
@@ -14,12 +14,14 @@ const guide = $('assistant-scan-guide');
 const readGuide = $('assistant-read-guide');
 const cardResult = $('assistant-card-result');
 const lastRead = $('assistant-last-read');
+const pendingRead = $('assistant-pending-read');
 const rankResult = $('assistant-rank-result');
 const suitResult = $('assistant-suit-result');
 const scanArchive = createScanArchive();
 const ocrCrop = document.createElement('canvas');
 const cameraProbe = document.createElement('canvas');
 const cameraDetail = document.createElement('canvas');
+const motionFrame = document.createElement('canvas');
 ocrCrop.width = 32;
 ocrCrop.height = 40;
 
@@ -48,7 +50,7 @@ let previewBounds;
 let readRegion;
 let ownedFullscreen;
 let originalThemeColor;
-const stableCardGate = createStableCardGate({ maxMotion: 22, maxGap: 420, voteWindow: 900, maxMisses: 2 });
+const cardCapture = createCardCapture();
 const observedCornerKey = Symbol('observed corner');
 const cardMemory = createCardMemory();
 const scanIntervalMs = 55;
@@ -697,14 +699,19 @@ function renderSymbols(symbols) {
   if (suitResult.textContent !== suit) suitResult.textContent = suit;
 }
 
-function renderCard(now, confirmed = null, bounds = null) {
-  if (confirmed) cardMemory.remember(confirmed, now);
-  const card = cardMemory.read(now);
+function renderCard(now, reading = null, tentative = false) {
+  const last = cardMemory.read(now);
+  const card = reading?.card ?? last;
+  const sameCard = card && last?.rank === card.rank && last.suit === card.suit;
+  const pending = tentative && !sameCard;
   const name = card ? card.rank + suitSymbols[card.suit] : '';
   if (cardResult.textContent !== name) cardResult.textContent = name;
-  lastRead.hidden = Boolean(confirmed || !card);
-  readRegion = confirmed ? bounds : null;
+  pendingRead.hidden = !pending;
+  lastRead.hidden = Boolean(reading || !card);
+  readRegion = reading?.bounds ?? null;
+  readGuide.classList.toggle('assistant-read-guide-pending', pending);
   drawGuide(readGuide, readRegion);
+  return pending;
 }
 
 function drawGuide(element, region) {
@@ -776,7 +783,7 @@ function stopTracks(reason) {
   if (ownedFullscreen && document.fullscreenElement) document.exitFullscreen().catch(() => {});
   ownedFullscreen = false;
   try { screen.orientation?.unlock(); } catch {}
-  stableCardGate.reset();
+  cardCapture.reset();
   cardMemory.reset();
   renderCard(performance.now());
   previousScanPixels.clear();
@@ -928,6 +935,70 @@ function scanPhase(phase, details = {}) {
   scanLog?.event('scan.phase', { phase, ...details });
 }
 
+function trackCardCorner(video, tracker) {
+  if (!tracker) return null;
+  const { x, y, width, height } = tracker.region;
+  const frame = videoSize.region;
+  const sx = frame.width / capture.width, sy = frame.height / capture.height;
+  if (motionFrame.width !== width) motionFrame.width = width;
+  if (motionFrame.height !== height) motionFrame.height = height;
+  const context = motionFrame.getContext('2d', { willReadFrequently: true });
+  context.drawImage(video, frame.x + x * sx, frame.y + y * sy, width * sx, height * sy, 0, 0, width, height);
+  return tracker.match(cardFrameLuminance(context.getImageData(0, 0, width, height)));
+}
+
+function processTrackedCard(video, now) {
+  const reading = cardCapture.pending;
+  const offset = trackCardCorner(video, reading.tracker);
+  const confirmed = cardCapture.observe(offset, now);
+  if (confirmed) {
+    cardMemory.remember(confirmed.card, now);
+    renderCard(now, confirmed);
+    const { card, bounds } = confirmed;
+    scanPhase('recognized', { scope: 'corner', card: card.rank + card.suit, rankRead: card.rank, suitRead: card.suit,
+      confirmation: 'stationary-corner',
+      indexRegion: bounds ? Object.fromEntries(Object.entries(bounds).map(([key, value]) => [key, Math.round(value)])) : undefined });
+    updateStatus('Đã xác nhận lá bài', 'Card confirmed');
+  }
+  scanLog?.frame(confirmed ? 'recognized' : 'tracking', performance.now() - now);
+}
+
+function scanForCard(video, now) {
+  const ctx = capture.getContext('2d', { willReadFrequently: true });
+  const frame = videoSize.region;
+  ctx.drawImage(video, frame.x, frame.y, frame.width, frame.height, 0, 0, capture.width, capture.height);
+  const { card, symbols, pose, paper, ambiguous, corners, candidates, adjustment, attemptedAdjustment, corrected, nativeDetail,
+    mirrorRecovery, separatedDigits, shadowRecovery, partial, contrast, bounds } =
+    scanCardFrame(capture, previousScanPixels, undefined, { video, region: frame });
+  if (card) {
+    const source = previousScanPixels.get(observedCornerKey);
+    const tracker = createIndexTracker(source.gray, source.region, pose);
+    cardCapture.begin({ card, bounds, tracker }, now);
+  }
+  const tentative = renderCard(now, cardCapture.pending, Boolean(card));
+  renderSymbols(symbols);
+  if (card || ambiguous || !paper) unreadableSince = undefined;
+  else unreadableSince ??= now;
+  const phase = ambiguous ? 'overlap' : !paper && !card ? 'no-paper' :
+    card ? 'provisional' : !corners ? 'no-index' : 'unreadable-index';
+  scanPhase(phase, { scope: 'full', corners, candidates, candidate: card ? card.rank + card.suit : undefined,
+    rankRead: symbols?.rank ?? null, suitRead: symbols?.suit ?? null,
+    adjustment, attemptedAdjustment, corrected, nativeDetail, mirrorRecovery, separatedDigits, shadowRecovery, partial: partial || undefined,
+    contrast: contrast == null ? undefined : Math.round(contrast * 100) });
+  scanLog?.frame(phase, performance.now() - now, symbols, attemptedAdjustment);
+  if (ambiguous) updateStatus('Ép vuông bộ bài để lộ một góc', 'Square the deck so only one corner is visible');
+  else if (card) {
+    if (tentative) updateStatus('Đang theo dõi góc bài', 'Tracking the card corner');
+    else updateStatus('Đã xác nhận lá bài', 'Card confirmed');
+  } else if (now - unreadableSince >= 650) {
+    if (!corners) updateStatus('Chưa dò được góc bài', 'Card corner not detected yet');
+    else if (symbols?.rank && !symbols.suit) updateStatus('Chưa đọc rõ chất', 'Suit not clear yet');
+    else if (symbols?.suit && !symbols.rank) updateStatus('Chưa đọc rõ hạng', 'Rank not clear yet');
+    else if (symbols?.rank && symbols.suit) updateStatus('Chưa xác nhận được cả lá', 'Card not confirmed yet');
+    else updateStatus('Chưa đọc rõ hạng và chất', 'Rank and suit not clear yet');
+  } else updateStatus('Đưa góc có số và chất vào hình camera', 'Show the rank and suit in the camera view');
+}
+
 function scanLoop() {
   if (!scanning) return;
   const now = performance.now();
@@ -959,49 +1030,23 @@ function scanLoop() {
         readRegion = null;
         updateGuide();
         previousScanPixels.clear();
-        stableCardGate.reset();
+        cardCapture.reset();
         unreadableSince = undefined;
       }
     }
     try {
-      const ctx = capture.getContext('2d', { willReadFrequently: true });
-      const frame = videoSize.region;
-      ctx.drawImage(video, frame.x, frame.y, frame.width, frame.height, 0, 0, capture.width, capture.height);
-      const { card: found, symbols, pose, motion, paper, ambiguous, corners, candidates, adjustment, attemptedAdjustment, corrected, nativeDetail,
-        mirrorRecovery, separatedDigits, shadowRecovery, partial, contrast, bounds, strong, reliable } =
-        scanCardFrame(capture, previousScanPixels, undefined, { video, region: frame });
-      const accepted = stableCardGate.update(found, motion, now, { pose, strong, reliable, allowMiss: paper && !ambiguous });
-      renderCard(now, accepted, bounds);
-      renderSymbols(symbols);
-      if (found || ambiguous || !paper) unreadableSince = undefined;
-      else unreadableSince ??= now;
-      const phase = accepted ? 'recognized' : ambiguous ? 'overlap' :
-        !paper ? 'no-paper' : found ? 'settling' : !corners ? 'no-index' : 'unreadable-index';
-      scanPhase(phase, { scope: 'full', corners, candidates, card: accepted ? accepted.rank + accepted.suit : undefined,
-        candidate: found && !accepted ? found.rank + found.suit : undefined,
-        rankRead: symbols?.rank ?? null, suitRead: symbols?.suit ?? null,
-        confirmation: stableCardGate.confirmation, reliable: found ? reliable : undefined,
-        indexRegion: accepted && bounds ? Object.fromEntries(Object.entries(bounds).map(([key, value]) => [key, Math.round(value)])) : undefined,
-        adjustment, attemptedAdjustment, corrected, nativeDetail, mirrorRecovery, separatedDigits, shadowRecovery, partial: partial || undefined,
-        contrast: contrast == null ? undefined : Math.round(contrast * 100),
-        motion: found ? (Number.isFinite(motion) ? Math.round(motion) : 'new-or-shifted') : undefined });
-      scanLog?.frame(phase, performance.now() - now, symbols, attemptedAdjustment);
-      if (accepted) updateStatus('Đã nhận diện', 'Card recognized');
-      else if (ambiguous) updateStatus('Ép vuông bộ bài để lộ một góc', 'Square the deck so only one corner is visible');
-      else if (found) updateStatus('Đang xác nhận lá bài', 'Confirming the card');
-      else if (now - unreadableSince >= 650) {
-        if (!corners) updateStatus('Chưa dò được góc bài', 'Card corner not detected yet');
-        else if (symbols?.rank && !symbols.suit) updateStatus('Chưa đọc rõ chất', 'Suit not clear yet');
-        else if (symbols?.suit && !symbols.rank) updateStatus('Chưa đọc rõ hạng', 'Rank not clear yet');
-        else if (symbols?.rank && symbols.suit) updateStatus('Chưa xác nhận được cả lá', 'Card not confirmed yet');
-        else updateStatus('Chưa đọc rõ hạng và chất', 'Rank and suit not clear yet');
+      const expired = cardCapture.pending;
+      const mode = cardCapture.mode(now);
+      if (mode === 'track') processTrackedCard(video, now);
+      else if (mode === 'scan') {
+        if (expired) scanLog?.event('scan.retry', { reason: 'tracking-timeout' });
+        scanForCard(video, now);
       }
-      else updateStatus('Đưa góc có số và chất vào hình camera', 'Show the rank and suit in the camera view');
     } catch (error) {
       renderCard(now);
       renderSymbols(null);
       unreadableSince = undefined;
-      stableCardGate.reset();
+      cardCapture.reset();
       scanPhase('processing-error', { code: error.name });
       updateStatus('Không xử lý được khung hình', 'Could not process the camera frame');
     }
@@ -1009,10 +1054,10 @@ function scanLoop() {
     renderCard(now);
     renderSymbols(null);
     unreadableSince = undefined;
-    stableCardGate.reset();
+    cardCapture.reset();
     scanPhase('no-frames', { readyState: video.readyState, paused: video.paused, trackMuted: stream?.getVideoTracks()[0]?.muted });
     updateStatus('Camera chưa gửi khung hình', 'Waiting for video frames from the camera');
-  } else if (cardResult.textContent && !cardMemory.read(now)) {
+  } else if (cardCapture.mode(now) === 'scan' && cardResult.textContent) {
     renderCard(now);
   }
   scanLog?.checkpoint();

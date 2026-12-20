@@ -139,6 +139,127 @@ export function createStableCardGate({ maxMotion = 7, minFrames = 3, minDuration
   };
 }
 
+// Track the two ink patches from the first read. Matching luminance patterns can verify that
+// the same corner stayed put while tolerating a small shift or a change in exposure.
+export function createIndexTracker(gray, { x: left = 0, y: top = 0, width, height }, pose) {
+  if (!pose?.span || gray.length !== width * height) return null;
+  const radius = Math.max(4, Math.min(10, Math.round(pose.span * .18)));
+  const patches = [];
+  let minX = left + width, maxX = left, minY = top + height, maxY = top;
+  for (const center of [-.5, .5]) {
+    const points = new Map();
+    for (let row = -5; row <= 5; row++) for (let column = -5; column <= 5; column++) {
+      const across = column * .10, down = center + row * .08;
+      const x = Math.round(pose.x + pose.span * (across * pose.downY + down * pose.downX));
+      const y = Math.round(pose.y + pose.span * (down * pose.downY - across * pose.downX));
+      if (x < left || y < top || x >= left + width || y >= top + height) continue;
+      const key = (y - top) * width + x - left;
+      points.set(key, { x, y, value: gray[key] });
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+    }
+    const samples = [...points.values()];
+    if (samples.length < 18) return null;
+    const average = samples.reduce((sum, point) => sum + point.value, 0) / samples.length;
+    let variance = 0;
+    for (const point of samples) {
+      point.value -= average;
+      variance += point.value ** 2;
+    }
+    if (variance / samples.length < 100) return null;
+    patches.push({ samples, variance });
+  }
+
+  const x = Math.max(left, minX - radius), y = Math.max(top, minY - radius);
+  const right = Math.min(left + width - 1, maxX + radius), bottom = Math.min(top + height - 1, maxY + radius);
+  const region = { x, y, width: right - x + 1, height: bottom - y + 1 };
+  for (const { samples } of patches) {
+    for (const point of samples) point.index = (point.y - y) * region.width + point.x - x;
+  }
+
+  return {
+    region,
+    match(current) {
+      if (current.length !== region.width * region.height) return null;
+      let best = null;
+      let bestScore = .85;
+      function compare(dx, dy) {
+        if (minX + dx < x || maxX + dx > right || minY + dy < y || maxY + dy > bottom) return;
+        const shift = dx + dy * region.width;
+        let score = 1;
+        for (const { samples, variance } of patches) {
+          let sum = 0, squares = 0, product = 0;
+          for (const point of samples) {
+            const value = current[point.index + shift];
+            sum += value;
+            squares += value ** 2;
+            product += value * point.value;
+          }
+          const detail = squares - sum ** 2 / samples.length;
+          if (detail < variance * .22) return;
+          score = Math.min(score, product / Math.sqrt(variance * detail));
+          if (score <= bestScore) return;
+        }
+        bestScore = score;
+        best = { x: dx, y: dy };
+      }
+      // Compare the origin and nearby translations without following a corner out of the region.
+      compare(0, 0);
+      for (let dy = -radius; dy <= radius; dy++) {
+        for (let dx = -radius; dx <= radius; dx++) compare(dx, dy);
+      }
+      return best;
+    },
+  };
+}
+
+export function createCardCapture({ holdMs = 200, retryMs = 750, pauseMs = 650 } = {}) {
+  let pending = null;
+  let confirmed = null;
+  let anchor = null;
+  let stableSince = 0;
+  let matchedFrames = 0;
+
+  function mode(now) {
+    if (pending && now - pending.at >= retryMs) pending = null;
+    if (confirmed && now - confirmed.at >= pauseMs) confirmed = null;
+    return pending ? 'track' : confirmed ? 'pause' : 'scan';
+  }
+
+  return {
+    get pending() { return pending; },
+    mode,
+    begin(reading, now) {
+      pending = { ...reading, at: now };
+      anchor = { x: 0, y: 0 };
+      stableSince = now;
+      matchedFrames = 0;
+    },
+    observe(offset, now) {
+      if (mode(now) !== 'track') return null;
+      if (!offset) {
+        anchor = null;
+        matchedFrames = 0;
+        return null;
+      }
+      if (!anchor || Math.hypot(offset.x - anchor.x, offset.y - anchor.y) > 3) {
+        anchor = offset;
+        stableSince = now;
+        matchedFrames = 0;
+      }
+      matchedFrames++;
+      if (matchedFrames < 2 || now - stableSince < holdMs) return null;
+      confirmed = { ...pending, at: now };
+      pending = null;
+      return confirmed;
+    },
+    reset() {
+      pending = null;
+      confirmed = null;
+    },
+  };
+}
+
 export function createCardMemory({ holdMs = 4000 } = {}) {
   let card;
   let expiresAt;
