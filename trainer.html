@@ -7,7 +7,7 @@
   <title>Stack Trainer</title>
   <link rel="icon" type="image/png" href="./assets/stack-trainer-logo.png">
   <link rel="stylesheet" href="./app.css?v=36">
-  <link rel="stylesheet" href="./trainer.css?v=72">
+  <link rel="stylesheet" href="./trainer.css?v=75">
 </head>
 <body class="trainer-page">
   <header class="header trainer-header">
@@ -81,9 +81,9 @@
                 <div><label for="range-end" data-en="To position">Đến vị trí</label><input id="range-end" type="number" inputmode="numeric" min="1" max="52" value="52"></div>
               </div>
               <div class="actions range-actions">
-                <button class="quiet" data-range="1,13">1–13</button><button class="quiet" data-range="14,26">14–26</button>
-                <button class="quiet" data-range="27,39">27–39</button><button class="quiet" data-range="40,52">40–52</button>
-                <button class="quiet" data-range="1,52">1–52</button>
+                <button type="button" class="quiet" data-range="1,13">1–13</button><button type="button" class="quiet" data-range="14,26">14–26</button>
+                <button type="button" class="quiet" data-range="27,39">27–39</button><button type="button" class="quiet" data-range="40,52">40–52</button>
+                <button type="button" class="quiet" data-range="1,52">1–52</button>
               </div>
             </div>
           </div>
@@ -184,7 +184,7 @@
             <span class="session-mode" id="session-mode"></span>
             <span id="question-count" hidden></span>
             <time id="trial-time" hidden></time>
-            <button type="button" class="quiet" id="quit-practice" data-en="Exit session">Thoát lượt</button>
+            <button type="button" class="quiet" id="quit-practice" data-en="Exit">Thoát</button>
           </div>
           <progress id="trial-progress" aria-label="Tiến độ lượt thi" data-en-aria="Trial progress" hidden></progress>
           <p id="trial-size-note" class="hint" hidden></p>
@@ -362,7 +362,7 @@
       </section>
   </main>
   <script src="./vendor/ocrad/ocrad.js" defer></script>
-  <script type="module" src="./trainer.mjs?v=74"></script>
+  <script type="module" src="./trainer.mjs?v=75"></script>
   <script type="module" src="./assistant-scan.mjs?v=73"></script>
 </body>
 </html>

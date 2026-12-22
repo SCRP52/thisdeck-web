@@ -1,7 +1,7 @@
 import { cardLabel, languageKey, library, libraryKey, readLocal, redCard, saveStack, stackOrder, suits } from './stack-library.mjs';
 import { message } from './i18n.mjs';
 import { ranks } from './solver.mjs';
-import { advanced, answerChoices, basic, grade, questionSet, stackModel } from './drills.mjs?v=33';
+import { advanced, answerChoices, basic, gradeParts, questionSet, stackModel } from './drills.mjs?v=75';
 import { drillCopy, drillDetails, groupCopy, groupDetails } from './trainer-copy.mjs?v=30';
 import { beyond, beyondQuestions, isJazzing, isRecallOrder, isSplit, parseSplit, splitDefaults, twiceAsHardMiddle } from './beyond.mjs?v=44';
 import { beyondDetails, beyondDrills, beyondGroups, handNames, specialBeyondPrompt } from './beyond-copy.mjs?v=44';
@@ -301,7 +301,7 @@ function renderSetup() {
     }
     $('practice-mode-description').textContent = trial
       ? t('Làm đủ số câu đã chọn. Xem điểm và thời gian khi kết thúc.', 'Complete the selected number of questions and see your score and time at the end.')
-      : t('Xem đáp án sau từng câu. Có thể dừng bất cứ lúc nào.', 'See the answer after each question. Stop whenever you like.');
+      : t('Luyện đến khi bạn muốn thoát. Trả lời sai vẫn có thể thử lại.', 'Practice until you want to exit. Try again after an incorrect answer.');
     const skills = currentSkills();
     const boardOnly = skills.every(hasBoard);
     $('beyond-split-settings').hidden = !skills.some(isSplit);
@@ -405,32 +405,56 @@ function answerButton(text, className, action, label) {
   return button;
 }
 
-function submitAnswer(values) {
+function answerCheck(node) {
+  node.append(element('small', '✓', 'answer-part-check'));
+  if (node.hasAttribute('aria-label')) {
+    node.setAttribute('aria-label', `${node.getAttribute('aria-label')} · ${t('Đúng', 'Correct')}`);
+  }
+}
+
+function submitAnswer(values, markParts = run?.markParts) {
   if (!run || run.answered) return;
   const prompt = run.questions[run.index];
   const raw = values.map(value => typeof value === 'number' ? String(value) : value);
-  const correct = grade(prompt, raw);
-  if (correct === null) return;
+  const parts = gradeParts(prompt, raw);
+  if (parts === null) return;
+  const correct = parts.every(Boolean);
   const numeric = typeof prompt.answer[0] === 'number';
-  record(correct, values.map(value => numeric ? String(value) : cardLabel(value)));
+  record(correct, values.map(value => numeric ? String(value) : cardLabel(value)), false, undefined, () => {
+    if (parts.length > 1) markParts?.(parts);
+    else if (run.manual) {
+      setupManual(prompt);
+      $('answer-slots').firstElementChild?.focus({ preventScroll: true });
+    }
+  });
 }
 
 function renderChoices(prompt) {
   const choices = answerChoices(prompt, model.cards, run.range);
-  $('answer-choices').replaceChildren(...choices.map((option, i) => {
+  const container = $('answer-choices');
+  container.replaceChildren(...choices.map((option, i) => {
     const letter = 'ABC'[i];
-    const button = answerButton(undefined, 'answer-choice', () => submitAnswer(option));
-    const value = typeof option[0] === 'number'
-      ? element('span', formatAnswer({ answer: option }))
-      : element('span', undefined, 'answer-choice-cards');
-    if (typeof option[0] !== 'number') value.append(...option.map(cardFace));
-    button.append(element('strong', letter), value);
+    const numeric = typeof option[0] === 'number';
+    const values = element('span', undefined, numeric ? '' : 'answer-choice-cards');
+    const parts = option.map(value => numeric ? element('span', String(value)) : cardFace(value));
+    for (const [index, part] of parts.entries()) {
+      if (numeric && index) values.append(' · ');
+      values.append(part);
+    }
+    const button = answerButton(undefined, 'answer-choice', () => {
+      submitAnswer(option, checked => {
+        for (const marker of container.querySelectorAll('.answer-part-check')) marker.remove();
+        parts.forEach((part, index) => { if (checked[index]) answerCheck(part); });
+      });
+    });
+    button.append(element('strong', letter), values);
     return button;
   }));
 }
 
 function setupRestack(prompt) {
   const selected = [];
+  let confirmed = [];
   run.restack = selected;
   const source = new Map(prompt.shown.map(card => {
     const style = redCard(card) ? 'restack-card answer-red' : 'restack-card';
@@ -454,11 +478,14 @@ function setupRestack(prompt) {
       }
       const label = cardLabel(card);
       const style = redCard(card) ? 'restack-card answer-red' : 'restack-card';
-      return answerButton(label, style, () => {
+      const answer = answerButton(label, style, () => {
+        confirmed.splice(i);
         selected.splice(i, 1);
         refresh();
         source.get(card).focus({ preventScroll: true });
       }, t(`Ô ${i + 1}, bỏ ${label} khỏi thứ tự`, `Entry ${i + 1}, remove ${label} from your order`));
+      if (confirmed[i] === card) answerCheck(answer);
+      return answer;
     });
     $('restack-answer').replaceChildren(...slots);
     if (selected.length && prompt.answer.length > 26) slots[selected.length - 1].scrollIntoView({ block: 'nearest' });
@@ -468,6 +495,10 @@ function setupRestack(prompt) {
 
   $('restack-board').classList.toggle('restack-large', prompt.answer.length > 26);
   $('restack-source').replaceChildren(...source.values());
+  run.markParts = checked => {
+    confirmed = selected.map((card, i) => checked[i] ? card : null);
+    refresh();
+  };
   refresh();
 }
 
@@ -486,6 +517,7 @@ function setupBeyondBoard(prompt) {
   const submit = $('submit-answer');
   if (isSplit(prompt.kind)) {
     const assignments = Array(prompt.shown.length).fill(0);
+    let confirmed = [];
     let active = 0;
     board.prepend(element('p', prompt.piles.map((size, i) => t(`Tụ ${i + 1} · ${size} lá`, `Pile ${i + 1} · ${size} cards`)).join('  /  '), 'hint'));
     const cardButtons = prompt.shown.map((card, i) => answerButton(undefined, redCard(card) ? 'answer-red' : '', () => {
@@ -496,6 +528,7 @@ function setupBeyondBoard(prompt) {
     const piles = element('div', undefined, 'beyond-grid split-piles');
     for (const [i] of prompt.piles.entries()) {
       piles.append(answerButton(t(`Tụ ${i + 1}`, `Pile ${i + 1}`), '', () => {
+        confirmed[active] = null;
         assignments[active] = i + 1;
         const next = assignments.indexOf(0, active + 1);
         const unassigned = next === -1 ? assignments.indexOf(0) : next;
@@ -516,10 +549,15 @@ function setupBeyondBoard(prompt) {
         if (pile) button.append(element('span', assigned));
         button.setAttribute('aria-label', pile ? `${label} · ${assigned}` : label);
         button.setAttribute('aria-pressed', i === active);
+        if (confirmed[i] === pile) answerCheck(button);
       });
       submit.disabled = assignments.includes(0);
     }
     run.submitBoard = () => submitAnswer(assignments);
+    run.markParts = checked => {
+      confirmed = assignments.map((pile, i) => checked[i] ? pile : null);
+      refresh();
+    };
     refresh();
     return;
   }
@@ -579,6 +617,7 @@ function setupManual(prompt) {
   const numeric = typeof prompt.answer[0] === 'number';
   const entries = prompt.answer.map(() => numeric ? '' : { rank: '', suit: '' });
   const manual = { numeric, entries, active: 0 };
+  let confirmed = [];
   run.manual = manual;
   const slots = entries.map((_, i) => answerButton(undefined, 'answer-slot', () => {
     manual.active = i;
@@ -590,6 +629,7 @@ function setupManual(prompt) {
   }, t('Ô tiếp theo', 'Next entry'));
   const remove = answerButton('⌫', 'answer-key', () => {
     const entry = entries[manual.active];
+    confirmed[manual.active] = false;
     if (numeric) entries[manual.active] = entry.slice(0, -1);
     else if (entry.suit) entry.suit = '';
     else entry.rank = '';
@@ -608,6 +648,7 @@ function setupManual(prompt) {
       button.setAttribute('aria-label', `${entries.length === 1 ? t('Đáp án', 'Answer') : label} · ${button.textContent}`);
       button.setAttribute('aria-pressed', i === manual.active);
       button.classList.toggle('answer-red', (!numeric && redCard(entries[i].suit)) || ['♥', '♦'].includes(name));
+      if (confirmed[i]) answerCheck(button);
     });
     for (const [value, button] of rankButtons) button.setAttribute('aria-pressed', entry.rank === value);
     for (const [value, button] of suitButtons) button.setAttribute('aria-pressed', entry.suit === value);
@@ -619,6 +660,7 @@ function setupManual(prompt) {
   function setPart(part, value) {
     const entry = entries[manual.active];
     const wasComplete = entry.rank && entry.suit;
+    confirmed[manual.active] = false;
     entry[part] = value;
     if (!wasComplete && entry.rank && entry.suit) {
       const empty = entries.findIndex((item, i) => i > manual.active && !(item.rank && item.suit));
@@ -633,7 +675,10 @@ function setupManual(prompt) {
     for (const value of '1234567890') {
       const button = answerButton(value, 'answer-key', () => {
         const previous = entries[manual.active];
-        if (previous.length < (prompt.numericDigits ?? 2)) entries[manual.active] = previous + value;
+        if (previous.length < (prompt.numericDigits ?? 2)) {
+          confirmed[manual.active] = false;
+          entries[manual.active] = previous + value;
+        }
         refresh();
       });
       if (value === '0') digits.append(remove);
@@ -661,6 +706,12 @@ function setupManual(prompt) {
     keys.replaceChildren(rankRow, suitRow, tools);
   }
   $('answer-slots').replaceChildren(...slots);
+  run.markParts = checked => {
+    confirmed = checked;
+    manual.active = checked.indexOf(false);
+    refresh();
+    slots[manual.active]?.focus({ preventScroll: true });
+  };
   refresh();
 }
 
@@ -671,7 +722,10 @@ function showQuestion() {
   const special = hasBoard(prompt.kind) && !restack && !run.reveal;
   const pick = isRecallPick(prompt.kind);
   run.answered = false;
+  run.attemptRecorded = false;
   run.restack = null;
+  run.manual = null;
+  run.markParts = null;
   run.submitBoard = null;
   run.submittedAt = null;
   $('session-mode').textContent = run.trial ? t('Thi', 'Time Trial') : t('Tập', 'Trainer');
@@ -754,16 +808,28 @@ function showNextButton() {
   next.focus({ preventScroll: true });
 }
 
-function record(correct, values = [], skipped = false, jazzResult) {
+function record(correct, values = [], skipped = false, jazzResult, onRetry) {
   if (!run || run.answered) return;
   const prompt = run.questions[run.index];
-  run.answered = true;
   const ms = (run.submittedAt ?? performance.now()) - run.questionStarted;
   const result = { prompt, correct, values, skipped, ms, jazz: jazzResult };
   const trackedPrompt = run.restack && !correct && !skipped
     ? { ...prompt, focus: prompt.answer.filter((card, i) => card !== run.restack[i]) }
     : prompt;
-  try { progress = saveProgress(order, trackedPrompt, result); } catch { storageError(); }
+  if (!run.attemptRecorded) {
+    try { progress = saveProgress(order, trackedPrompt, result); } catch { storageError(); }
+    run.attemptRecorded = true;
+  }
+  if (!run.trial && !correct && !skipped) {
+    run.submittedAt = null;
+    const panel = $('feedback');
+    panel.dataset.result = 'wrong';
+    panel.textContent = t('Sai. Thử lại.', 'Incorrect. Try again.');
+    panel.hidden = false;
+    onRetry?.();
+    return;
+  }
+  run.answered = true;
   if (run.trial) {
     run.count++;
     run.results.push(result);

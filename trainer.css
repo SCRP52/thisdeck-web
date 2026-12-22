@@ -152,6 +152,7 @@
 .answer-choice { display: flex; align-items: center; gap: 12px; text-align: left; }
 .answer-choice strong { flex: 0 0 1.4rem; color: var(--accent); }
 .answer-choice-cards { display: flex; gap: 5px; flex-wrap: wrap; }
+.answer-part-check { margin-inline-start: .25em; font-weight: 750; }
 .answer-choice-cards .card { min-width: 2rem; padding-inline: 4px; }
 .answer-pad { width: min(100%, 27rem); }
 .answer-slots { display: flex; gap: 5px; margin: 10px 0; }

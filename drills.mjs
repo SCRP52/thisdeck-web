@@ -186,14 +186,22 @@ export function questionSet(model, skills, { start = 1, end = size, random = Mat
   return questions;
 }
 
-export function grade(prompt, raw) {
+export function gradeParts(prompt, raw) {
   const entries = raw.flatMap(value => value.trim().split(/[\s,/;|]+/).filter(Boolean));
   if (entries.length !== prompt.answer.length) return null;
   const values = entries.map((value, index) => typeof prompt.answer[index] === 'number'
     ? (/^\d+$/.test(value) ? Number(value) : null) : cardCode(value));
   if (values.some(value => value === null)) return null;
-  if (prompt.unordered) return new Set(values).size === values.length && values.every(value => prompt.answer.includes(value));
-  return values.every((value, index) => value === prompt.answer[index]);
+  if (prompt.unordered) {
+    const remaining = new Set(prompt.answer);
+    return values.map(value => remaining.delete(value));
+  }
+  return values.map((value, index) => value === prompt.answer[index]);
+}
+
+export function grade(prompt, raw) {
+  const parts = gradeParts(prompt, raw);
+  return parts === null ? null : parts.every(Boolean);
 }
 
 export function answerChoices(prompt, cards, { start = 1, end = size } = {}, random = Math.random) {
