@@ -741,7 +741,10 @@ function showQuestion() {
   $('question-cards').replaceChildren(...(restack || special ? [] : prompt.shown.map(cardFace)));
   $('question-cards').hidden = restack || special || !prompt.shown.length;
   $('answer-form').hidden = run.reveal;
-  $('reveal-answer').hidden = !run.reveal;
+  const reveal = $('reveal-answer');
+  reveal.hidden = run.trial;
+  reveal.classList.toggle('primary', run.reveal);
+  reveal.classList.toggle('secondary', !run.reveal);
   $('answer-choices').hidden = restack || special || !run.choice;
   $('answer-pad').hidden = restack || special || run.choice;
   $('restack-board').hidden = !restack;
@@ -802,7 +805,14 @@ function feedback(prompt, right, skipped, jazzResult) {
   panel.hidden = false;
 }
 
-function showNextButton() {
+function finishTrainingAnswer(prompt, correct, skipped, jazzResult) {
+  run.answered = true;
+  $('answer-form').hidden = true;
+  $('submit-answer').hidden = true;
+  $('skip-answer').hidden = true;
+  $('reveal-answer').hidden = true;
+  $('session-content').scrollTop = 0;
+  feedback(prompt, correct, skipped, jazzResult);
   const next = $('next-question');
   next.hidden = false;
   next.focus({ preventScroll: true });
@@ -829,8 +839,8 @@ function record(correct, values = [], skipped = false, jazzResult, onRetry) {
     onRetry?.();
     return;
   }
-  run.answered = true;
   if (run.trial) {
+    run.answered = true;
     run.count++;
     run.results.push(result);
     if (run.count >= run.limit) {
@@ -843,12 +853,7 @@ function record(correct, values = [], skipped = false, jazzResult, onRetry) {
     } else advanceQuestion();
     return;
   }
-  $('answer-form').hidden = true;
-  $('submit-answer').hidden = true;
-  $('skip-answer').hidden = true;
-  $('session-content').scrollTop = 0;
-  feedback(prompt, correct, skipped, jazzResult);
-  showNextButton();
+  finishTrainingAnswer(prompt, correct, skipped, jazzResult);
 }
 
 function questionIdentity(prompt) {
@@ -1067,12 +1072,9 @@ $('skip-answer').addEventListener('click', () => {
   record(false, [], true, prompt.jazz ? findJazzOptions(prompt.jazz) : undefined);
 });
 $('reveal-answer').addEventListener('click', () => {
-  if (!run?.reveal || run.answered) return;
-  run.answered = true;
+  if (!run || run.trial || run.answered) return;
   const prompt = run.questions[run.index];
-  feedback(prompt, null, false, prompt.jazz ? findJazzOptions(prompt.jazz) : undefined);
-  $('reveal-answer').hidden = true;
-  showNextButton();
+  finishTrainingAnswer(prompt, null, false, prompt.jazz ? findJazzOptions(prompt.jazz) : undefined);
 });
 $('next-question').addEventListener('click', advanceQuestion);
 $('quit-practice').addEventListener('click', () => exitRound());
