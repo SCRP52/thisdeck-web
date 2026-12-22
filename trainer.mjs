@@ -54,7 +54,6 @@ let selectedDrill = '';
 let settingsBack = '#home';
 let run;
 let timer;
-let roundEndMessage = '';
 const desktopLayout = matchMedia('(min-width: 760px)');
 let openAdvancedGroup = '';
 
@@ -247,10 +246,8 @@ function readTrainerRoute() {
   renderSetup();
   window.scrollTo(0, 0);
   if (leftRound && view === 'practice' && selectedDrill) {
-    if (roundEndMessage) $('practice-status').textContent = roundEndMessage;
     $('practice-drill-title').focus();
   }
-  roundEndMessage = '';
 }
 
 function renderSetup() {
@@ -374,19 +371,25 @@ function newRound(event) {
       return;
     }
   }
-  const questions = (level === 'beyond' ? beyondQuestions : questionSet)(model, skills, options);
+  const sessionModel = model;
+  const generate = level === 'beyond' ? beyondQuestions : questionSet;
+  const createQuestions = () => generate(sessionModel, skills, options);
+  const questions = createQuestions();
   if (!questions.length) {
     $('practice-status').textContent = t('Chưa có câu phù hợp với vùng và kiểu ôn này.', 'No questions match this range and review focus yet.');
     return;
   }
-  const requested = trial ? Number($('trial-count').value) : questions.length;
-  const limit = Math.min(requested, questions.length);
+  const requested = trial ? Number($('trial-count').value) : null;
+  const limit = trial ? Math.min(requested, questions.length) : null;
   const answerMode = $('answer-mode').value;
-  run = { trial, questions, limit, index: 0, results: [], choice: answerMode === 'choice', reveal: !trial && answerMode === 'reveal', range: options,
+  run = { trial, questions, createQuestions, limit, index: 0, results: [], choice: answerMode === 'choice', reveal: !trial && answerMode === 'reveal', range: options,
     started: performance.now(), count: 0 };
-  $('trial-size-note').hidden = limit === requested;
-  $('trial-size-note').textContent = t(`Bài đã chọn có ${limit} câu khác nhau. Lượt thi dùng toàn bộ số câu này.`,
-    `The selected drills have ${limit} unique questions. This trial uses all of them.`);
+  const shortenedTrial = trial && limit < requested;
+  $('trial-size-note').hidden = !shortenedTrial;
+  if (shortenedTrial) {
+    $('trial-size-note').textContent = t(`Bài đã chọn có ${limit} câu khác nhau. Lượt thi dùng toàn bộ số câu này.`,
+      `The selected drills have ${limit} unique questions. This trial uses all of them.`);
+  }
   navigateTrainer('session');
   renderSetup();
   showQuestion();
@@ -672,7 +675,8 @@ function showQuestion() {
   run.submitBoard = null;
   run.submittedAt = null;
   $('session-mode').textContent = run.trial ? t('Thi', 'Time Trial') : t('Tập', 'Trainer');
-  $('question-count').textContent = run.trial ? `${run.count + 1} / ${run.limit}` : t(`Câu ${run.count + 1}`, `Question ${run.count + 1}`);
+  $('question-count').hidden = !run.trial;
+  $('question-count').textContent = run.trial ? `${run.count + 1} / ${run.limit}` : '';
   $('trial-time').hidden = !run.trial;
   $('trial-progress').hidden = !run.trial;
   if (run.trial) { $('trial-progress').max = run.limit; $('trial-progress').value = run.count; }
@@ -746,7 +750,6 @@ function feedback(prompt, right, skipped, jazzResult) {
 
 function showNextButton() {
   const next = $('next-question');
-  next.textContent = run.count === run.limit ? t('Kết thúc lượt', 'Finish session') : t('Câu tiếp theo', 'Next question');
   next.hidden = false;
   next.focus({ preventScroll: true });
 }
@@ -755,7 +758,6 @@ function record(correct, values = [], skipped = false, jazzResult) {
   if (!run || run.answered) return;
   const prompt = run.questions[run.index];
   run.answered = true;
-  run.count++;
   const ms = (run.submittedAt ?? performance.now()) - run.questionStarted;
   const result = { prompt, correct, values, skipped, ms, jazz: jazzResult };
   const trackedPrompt = run.restack && !correct && !skipped
@@ -763,6 +765,7 @@ function record(correct, values = [], skipped = false, jazzResult) {
     : prompt;
   try { progress = saveProgress(order, trackedPrompt, result); } catch { storageError(); }
   if (run.trial) {
+    run.count++;
     run.results.push(result);
     if (run.count >= run.limit) {
       run.elapsed = performance.now() - run.started;
@@ -782,13 +785,26 @@ function record(correct, values = [], skipped = false, jazzResult) {
   showNextButton();
 }
 
+function questionIdentity(prompt) {
+  return JSON.stringify([prompt.kind, prompt.args, [...prompt.shown].sort(),
+    prompt.direction, prompt.condition, prompt.jazz?.hand, prompt.jazz?.targetRanks]);
+}
+
 function advanceQuestion() {
-  if (run.count >= run.limit) {
-    const count = run.count;
-    exitRound(t(`Đã làm hết ${count} câu khác nhau trong lượt này.`, `You finished all ${count} unique questions in this session.`));
-    return;
-  }
   run.index++;
+  if (!run.trial && run.index === run.questions.length) {
+    const previous = run.questions.at(-1);
+    const nextQuestions = run.createQuestions();
+    if (nextQuestions.length) run.questions = nextQuestions;
+    if (!run.range.sequential && run.questions.length > 1) {
+      const last = questionIdentity(previous);
+      if (questionIdentity(run.questions[0]) === last) {
+        const different = run.questions.findIndex(prompt => questionIdentity(prompt) !== last);
+        if (different > 0) [run.questions[0], run.questions[different]] = [run.questions[different], run.questions[0]];
+      }
+    }
+    run.index = 0;
+  }
   showQuestion();
 }
 
@@ -825,10 +841,9 @@ function renderResults() {
   renderSetup();
 }
 
-function exitRound(note = '') {
+function exitRound() {
   if (!run || run.exiting) return;
   run.exiting = true;
-  roundEndMessage = note;
   clearInterval(timer);
   if (history.state?.trainerRound) history.back();
   else readTrainerRoute();
@@ -988,7 +1003,6 @@ $('skip-answer').addEventListener('click', () => {
 $('reveal-answer').addEventListener('click', () => {
   if (!run?.reveal || run.answered) return;
   run.answered = true;
-  run.count++;
   const prompt = run.questions[run.index];
   feedback(prompt, null, false, prompt.jazz ? findJazzOptions(prompt.jazz) : undefined);
   $('reveal-answer').hidden = true;
