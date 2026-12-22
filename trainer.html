@@ -7,7 +7,7 @@
   <title>Stack Trainer</title>
   <link rel="icon" type="image/png" href="./assets/stack-trainer-logo.png">
   <link rel="stylesheet" href="./app.css?v=36">
-  <link rel="stylesheet" href="./trainer.css?v=70">
+  <link rel="stylesheet" href="./trainer.css?v=72">
 </head>
 <body class="trainer-page">
   <header class="header trainer-header">
@@ -243,21 +243,70 @@
               <option value="portrait" data-en="Portrait">Dọc</option>
               <option value="landscape" data-en="Landscape">Ngang</option>
             </select>
+            <div class="perform-placement">
+              <div>
+                <label for="perform-corner" data-en="Status dot corner">Vị trí chấm</label>
+                <select id="perform-corner">
+                  <option value="top-right" data-en="Top right">Trên phải</option>
+                  <option value="top-left" data-en="Top left">Trên trái</option>
+                  <option value="bottom-right" data-en="Bottom right">Dưới phải</option>
+                  <option value="bottom-left" data-en="Bottom left">Dưới trái</option>
+                </select>
+              </div>
+              <div>
+                <label for="perform-direction" data-en="Hint direction from touch">Hướng chữ từ điểm chạm</label>
+                <select id="perform-direction">
+                  <option value="above" data-en="Above">Trên</option>
+                  <option value="below" data-en="Below">Dưới</option>
+                  <option value="left" data-en="Left">Trái</option>
+                  <option value="right" data-en="Right">Phải</option>
+                </select>
+              </div>
+              <div>
+                <label for="perform-distance" data-en="Distance (mm)">Khoảng cách (mm)</label>
+                <input id="perform-distance" type="number" inputmode="decimal" min="4" max="30" step="0.5" value="8" required>
+              </div>
+              <div>
+                <label for="perform-brightness" data-en="Text brightness (%)">Độ sáng chữ (%)</label>
+                <input id="perform-brightness" type="number" inputmode="numeric" min="10" max="100" step="1" value="100" required>
+              </div>
+            </div>
+            <label class="perform-awake"><input type="checkbox" id="perform-keep-awake" checked><span data-en="Keep screen awake when supported">Chống khóa màn hình khi được hỗ trợ</span></label>
             <fieldset class="perform-fields" id="perform-fields">
               <legend data-en="Show on tap">Hiện khi chạm</legend>
               <label><input type="checkbox" value="card" checked><span data-en="Scanned card">Lá vừa đọc</span></label>
               <label><input type="checkbox" value="position" checked><span data-en="Stack position">Vị trí trong stack</span></label>
               <label><input type="checkbox" value="previous" checked><span data-en="Previous card">Lá trước</span></label>
               <label><input type="checkbox" value="next" checked><span data-en="Next card">Lá sau</span></label>
-              <label><input type="checkbox" value="quartets"><span data-en="Quartet after the cut (scanned card at #1)">Tứ quý sau khi cắt (lá quét ở #1)</span></label>
-              <label><input type="checkbox" value="sameRank"><span data-en="Original stack positions of the other three of this rank">Vị trí gốc của ba lá cùng hạng</span></label>
+              <div class="perform-field-row">
+                <label><input type="checkbox" value="quartets"><span data-en="Quartet positions">Vị trí tứ quý</span></label>
+                <select data-perform-position="quartets" aria-label="Cách tính vị trí tứ quý" data-en-aria="Quartet position reference">
+                  <option value="original" data-en="No cut">Không cắt</option>
+                  <option value="cut" selected data-en="Cut">Cắt</option>
+                </select>
+              </div>
+              <div class="perform-field-row">
+                <label><input type="checkbox" value="sameRank"><span data-en="Positions of the other three of this rank">Ba lá cùng hạng</span></label>
+                <select data-perform-position="sameRank" aria-label="Cách tính vị trí ba lá cùng hạng" data-en-aria="Same-rank position reference">
+                  <option value="original" data-en="No cut">Không cắt</option>
+                  <option value="cut" data-en="Cut">Cắt</option>
+                </select>
+              </div>
+              <div class="perform-field-row">
+                <label><input type="checkbox" value="mate"><span data-en="Mate position">Vị trí lá Mate</span></label>
+                <select data-perform-position="mate" aria-label="Cách tính vị trí lá Mate" data-en-aria="Mate position reference">
+                  <option value="original" data-en="No cut">Không cắt</option>
+                  <option value="cut" data-en="Cut">Cắt</option>
+                </select>
+              </div>
+              <p class="hint" data-en="Cut counts the scanned card as #1.">Chọn Cắt để tính lá quét là #1.</p>
               <label><input type="checkbox" value="colorsAbove"><span data-en="Red and black from the top through the scanned card">Đếm đỏ/đen từ đầu đến hết lá quét</span></label>
               <label><input type="checkbox" value="colorsBelow"><span data-en="Red and black from the scanned card through the bottom">Đếm đỏ/đen từ lá quét đến đáy</span></label>
             </fieldset>
             <button type="button" class="primary assistant-start" id="perform-start" data-en="Start performance">Bắt đầu biểu diễn</button>
             <p class="hint" id="perform-camera-note" role="status"></p>
-            <p class="hint" data-en="Tap to show the last confirmed card's information. Press and hold to exit.">Chạm để xem thông tin của lá chốt gần nhất. Nhấn giữ để thoát.</p>
-            <p class="hint" data-en="Corner dot: gray is scanning, amber is tentative, white is recently confirmed.">Chấm góc báo trạng thái quét. Xám đang quét, vàng đọc tạm, trắng vừa chốt.</p>
+            <p class="hint" data-en="Keep touching the screen to read and lift your finger to hide. Hold the corner dot to exit.">Chạm và giữ để đọc, nhấc tay để ẩn. Giữ chấm góc để thoát.</p>
+            <p class="hint" data-en="Dim corner dot shows scan status: gray is scanning, amber is tentative, pale gray is recently confirmed.">Chấm góc báo trạng thái quét. Xám đang quét, vàng đọc tạm, xám sáng vừa chốt.</p>
           </div>
           <div id="assistant-test-setup" hidden>
           <h2>Test</h2>
@@ -290,7 +339,7 @@
           <canvas id="assistant-frame" hidden></canvas>
           <div id="perform-live" hidden>
             <div id="perform-surface">
-              <span id="perform-indicator" data-state="scanning" aria-hidden="true"></span>
+              <button type="button" id="perform-indicator" data-state="scanning" aria-label="Giữ để thoát Perform" data-en-aria="Hold to exit Perform"></button>
               <output id="perform-output" hidden></output>
             </div>
           </div>
@@ -314,6 +363,6 @@
   </main>
   <script src="./vendor/ocrad/ocrad.js" defer></script>
   <script type="module" src="./trainer.mjs?v=70"></script>
-  <script type="module" src="./assistant-scan.mjs?v=71"></script>
+  <script type="module" src="./assistant-scan.mjs?v=72"></script>
 </body>
 </html>

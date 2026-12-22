@@ -1,11 +1,15 @@
 import { cardLabel, redCard } from './stack-library.mjs';
 import { positionAfterCut } from './drills.mjs?v=33';
 
-export function performanceReadout(model, card, fields, language = 'vi') {
+const defaultCutFields = new Set(['quartets']);
+
+export function performanceReadout(model, card, fields, language = 'vi', cutFields = defaultCutFields) {
   const index = model.slot(card);
   if (index === undefined) return '';
   const { at, cards, quartet, slot } = model;
   const rank = card.slice(0, -1);
+  const group = quartet.get(rank);
+  const positionOf = (other, field) => cutFields.has(field) ? positionAfterCut(slot(other), index) : slot(other) + 1;
   const en = language === 'en';
   const counts = (side, segment) => {
     const red = segment.filter(redCard).length;
@@ -21,12 +25,17 @@ export function performanceReadout(model, card, fields, language = 'vi') {
   ].filter(Boolean);
   if (summary.length) lines.push(summary.join('  ·  '));
   if (fields.has('sameRank')) {
-    lines.push(quartet.get(rank).filter(other => other !== card)
-      .map(other => `${cardLabel(other)} #${slot(other) + 1}`).join('  ·  '));
+    const others = group.filter(other => other !== card).map(other => [other, positionOf(other, 'sameRank')]);
+    others.sort((a, b) => a[1] - b[1]);
+    lines.push(others.map(([other, position]) => `${cardLabel(other)} #${position}`).join('  ·  '));
   }
   if (fields.has('quartets')) {
-    const positions = quartet.get(rank).map(other => positionAfterCut(slot(other), index)).sort((a, b) => a - b);
+    const positions = group.map(other => positionOf(other, 'quartets')).sort((a, b) => a - b);
     lines.push(`${en ? 'Quartet' : 'Tứ quý'} ${rank} · ${positions.map(position => `#${position}`).join(' · ')}`);
+  }
+  if (fields.has('mate')) {
+    const mate = group.find(other => other !== card && redCard(other) === redCard(card));
+    lines.push(`Mate ${cardLabel(mate)} #${positionOf(mate, 'mate')}`);
   }
   if (fields.has('colorsAbove')) lines.push(counts('↑', cards.slice(0, index + 1)));
   if (fields.has('colorsBelow')) lines.push(counts('↓', cards.slice(index)));
@@ -38,29 +47,27 @@ export function performancePoint(clientX, clientY, bounds, rotated) {
     { x: clientX - bounds.left, y: clientY - bounds.top };
 }
 
-export function performanceHintPosition(point, screen, hint) {
-  // CSS uses 96 pixels per inch. The physical distance varies by display and browser zoom.
-  const gap = 3.5 * 96 / 25.4;
-  const margin = 6;
-  const above = point.y - gap - hint.height;
-  const below = point.y + gap;
-  const fitsAbove = above >= margin;
-  const fitsBelow = below + hint.height <= screen.height - margin;
-  const top = fitsAbove || (!fitsBelow && point.y >= screen.height / 2) ? above : below;
-  return {
-    left: Math.max(margin, Math.min(point.x - hint.width / 2, screen.width - hint.width - margin)),
-    top: Math.max(margin, Math.min(top, screen.height - hint.height - margin)),
-  };
+const hintMargin = 6;
+const oppositeDirection = { above: 'below', below: 'above', left: 'right', right: 'left' };
+
+export function performanceHintPosition(point, screen, hint, direction, gap) {
+  let left = Math.max(hintMargin, Math.min(point.x - hint.width / 2, screen.width - hint.width - hintMargin));
+  let top = Math.max(hintMargin, Math.min(point.y - hint.height / 2, screen.height - hint.height - hintMargin));
+  if (direction === 'above') top = point.y - gap - hint.height;
+  if (direction === 'below') top = point.y + gap;
+  if (direction === 'left') left = point.x - gap - hint.width;
+  if (direction === 'right') left = point.x + gap;
+  if (left < hintMargin || left + hint.width > screen.width - hintMargin ||
+      top < hintMargin || top + hint.height > screen.height - hintMargin) return null;
+  return { left, top };
 }
 
 export function createPerformanceView(root, surface, output, indicator, stop) {
-  let orientation, model, fields, confirmed, pointer, origin, exitTimer, hideTimer;
-  const clearPress = () => {
+  let orientation, model, fields, cutFields, direction, distanceMm, confirmed, pointer, exitOrigin, exitTimer;
+  function endPress() {
     clearTimeout(exitTimer);
     pointer = undefined;
-  };
-  function hide() {
-    clearTimeout(hideTimer);
+    exitOrigin = undefined;
     output.hidden = true;
     output.textContent = '';
   }
@@ -71,44 +78,58 @@ export function createPerformanceView(root, surface, output, indicator, stop) {
     surface.classList.toggle('perform-rotated', rotated);
     surface.style.width = `${rotated ? height : width}px`;
     surface.style.height = `${rotated ? width : height}px`;
-    hide();
-    clearPress();
+    endPress();
   }
   function reveal(clientX, clientY) {
     if (!confirmed) return;
-    output.textContent = performanceReadout(model, confirmed, fields, document.documentElement.lang);
+    output.textContent = performanceReadout(model, confirmed, fields, document.documentElement.lang, cutFields);
     if (!output.textContent) return;
     const bounds = surface.getBoundingClientRect();
     const point = performancePoint(clientX, clientY, bounds, surface.classList.contains('perform-rotated'));
     const screen = { width: surface.clientWidth, height: surface.clientHeight };
-    output.style.maxWidth = `${Math.min(300, screen.width - 12)}px`;
+    // CSS uses 96 pixels per inch. The physical distance varies by display and browser zoom.
+    const gap = distanceMm * 96 / 25.4;
+    const directions = [...new Set([direction, oppositeDirection[direction], 'above', 'below', 'left', 'right'])];
     output.hidden = false;
-    const hint = { width: output.offsetWidth, height: output.offsetHeight };
-    const { left, top } = performanceHintPosition(point, screen, hint);
-    output.style.left = `${left}px`;
-    output.style.top = `${top}px`;
-    clearTimeout(hideTimer);
-    hideTimer = setTimeout(hide, 3000);
+    for (const side of directions) {
+      const availableWidth = side === 'left' ? point.x - gap - hintMargin :
+        side === 'right' ? screen.width - point.x - gap - hintMargin : screen.width - 2 * hintMargin;
+      if (availableWidth < 60) continue;
+      output.style.maxWidth = `${Math.floor(Math.min(300, availableWidth))}px`;
+      const hint = { width: output.offsetWidth, height: output.offsetHeight };
+      const position = performanceHintPosition(point, screen, hint, side, gap);
+      if (!position) continue;
+      output.style.left = `${position.left}px`;
+      output.style.top = `${position.top}px`;
+      return;
+    }
+    endPress();
   }
   new ResizeObserver(layout).observe(root);
   root.addEventListener('pointerdown', event => {
     if (event.button !== 0 || !event.isPrimary || pointer !== undefined) return;
     pointer = event.pointerId;
-    origin = [event.clientX, event.clientY];
-    reveal(...origin);
-    exitTimer = setTimeout(stop, 900);
+    if (event.target === indicator) {
+      exitOrigin = [event.clientX, event.clientY];
+      exitTimer = setTimeout(stop, 900);
+    } else reveal(event.clientX, event.clientY);
   });
   root.addEventListener('pointermove', event => {
-    if (event.pointerId === pointer && Math.hypot(event.clientX - origin[0], event.clientY - origin[1]) > 12) clearPress();
+    if (event.pointerId === pointer && exitOrigin &&
+        Math.hypot(event.clientX - exitOrigin[0], event.clientY - exitOrigin[1]) > 12) endPress();
   });
-  for (const event of ['pointerup', 'pointercancel', 'pointerleave']) {
-    root.addEventListener(event, entry => { if (entry.pointerId === pointer) clearPress(); });
-  }
+  const release = event => { if (event.pointerId === pointer) endPress(); };
+  for (const event of ['pointerup', 'pointercancel']) window.addEventListener(event, release);
+  root.addEventListener('pointerleave', release);
+  window.addEventListener('blur', endPress);
+  indicator.addEventListener('click', event => { if (event.detail === 0) stop(); });
   root.addEventListener('contextmenu', event => event.preventDefault());
   return {
     start(settings) {
-      ({ orientation, model, fields } = settings);
+      ({ orientation, model, fields, cutFields, direction, distanceMm } = settings);
       indicator.dataset.state = 'scanning';
+      indicator.dataset.corner = settings.corner;
+      output.style.opacity = settings.brightness;
       root.hidden = false;
       layout();
     },
@@ -116,11 +137,11 @@ export function createPerformanceView(root, surface, output, indicator, stop) {
     status(state) {
       if (!root.hidden && indicator.dataset.state !== state) indicator.dataset.state = state;
     },
-    suspend() { hide(); clearPress(); },
+    suspend: endPress,
     stop() {
-      this.suspend();
+      endPress();
       root.hidden = true;
-      confirmed = model = fields = undefined;
+      confirmed = model = fields = cutFields = undefined;
     },
   };
 }

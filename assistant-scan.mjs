@@ -2,11 +2,11 @@ import { aceFourShape, alignedCornerMotion, cardCornerPose, createCardCapture, c
 import { cardRotation, cardTopShear, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=69';
 import { cardIndexShapes } from './assistant-card-shapes.mjs?v=40';
 import { choosePacketFace } from './assistant-packet.mjs?v=42';
-import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=71';
+import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=72';
 import { cameraContentRegion, cameraDetailRegion, cameraScanSize, createCameraRegionTracker, enableContinuousFocus,
   isFullHd, previewFrameBounds, previewRegionBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=63';
 import { brightenCardShadows, cardFrameLuminance, localCardBackground, sharpenCardFrame, sourceSuitContrast } from './assistant-detail.mjs?v=57';
-import { createPerformanceView } from './assistant-perform.mjs?v=71';
+import { createPerformanceView } from './assistant-perform.mjs?v=72';
 import { library } from './stack-library.mjs';
 import { stackModel } from './drills.mjs?v=33';
 
@@ -65,6 +65,7 @@ let cameraFrames;
 let scanning = false;
 let scanRoute;
 let performing = false;
+let keepScreenAwake = true;
 const previousScanPixels = new Map();
 
 function isEnglish() { try { return localStorage.getItem('stack-converter-language') === 'en'; } catch { return false; } }
@@ -815,6 +816,7 @@ function contentFromVideo(video, width, height) {
 }
 
 async function requestWakeLock(session) {
+  if (!keepScreenAwake) return;
   if (!navigator.wakeLock?.request) {
     scanLog?.event('screen.wake-lock', { result: 'unavailable' });
     return;
@@ -928,6 +930,9 @@ async function start(event) {
   const note = $(perform ? 'perform-camera-note' : 'assistant-camera-note');
   let performanceSettings;
   if (perform) {
+    const distance = $('perform-distance');
+    const brightness = $('perform-brightness');
+    if (!distance.reportValidity() || !brightness.reportValidity()) return;
     const stack = library().find(entry => entry.id === $('active-stack').value);
     if (!stack) {
       note.textContent = text('Chọn một stack trong thư viện để biểu diễn.', 'Choose a stack from the library.');
@@ -935,14 +940,24 @@ async function start(event) {
     }
     const fields = selectedPerformanceFields();
     if (!fields.size) return;
-    performanceSettings = { orientation, fields, model: stackModel(stack.cards) };
+    const cutFields = new Set([...$('perform-fields').querySelectorAll('[data-perform-position]')]
+      .filter(picker => picker.value === 'cut').map(picker => picker.dataset.performPosition));
+    performanceSettings = {
+      orientation, fields, cutFields, model: stackModel(stack.cards),
+      corner: $('perform-corner').value,
+      direction: $('perform-direction').value,
+      distanceMm: distance.valueAsNumber,
+      brightness: brightness.valueAsNumber / 100,
+    };
   }
+  keepScreenAwake = !perform || $('perform-keep-awake').checked;
   const session = ++runNumber;
   const video = $('assistant-video');
   scanLog = createScanLog({ archive: scanArchive });
   scanLog.event('session.start', {
     orientation,
     mode: perform ? 'perform' : 'test',
+    keepScreenAwake,
     minimumResolution: '1920 × 1080',
     secureContext: window.isSecureContext,
     embedded: self !== top,

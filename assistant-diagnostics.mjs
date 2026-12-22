@@ -1,4 +1,4 @@
-export const assistantBuild = '71';
+export const assistantBuild = '72';
 const archivePrefix = 'thisdeck-assistant-scan-v1:';
 export const savedScanLimit = 5;
 const startupEvents = new Set(['session.start', 'camera.opened', 'camera.focus', 'video.first-frame']);
