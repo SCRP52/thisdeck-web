@@ -1,4 +1,5 @@
 import { cardLabel, redCard } from './stack-library.mjs';
+import { positionAfterCut } from './drills.mjs?v=33';
 
 export function performanceReadout(model, card, fields, language = 'vi') {
   const index = model.slot(card);
@@ -24,11 +25,11 @@ export function performanceReadout(model, card, fields, language = 'vi') {
       .map(other => `${cardLabel(other)} #${slot(other) + 1}`).join('  ·  '));
   }
   if (fields.has('quartets')) {
-    const above = [...quartet].filter(([, group]) => group.every(other => slot(other) < index)).map(([value]) => value);
-    lines.push(`${en ? 'Quartets' : 'Tứ quý'} ↑ ${above.join(' · ') || '—'}`);
+    const positions = quartet.get(rank).map(other => positionAfterCut(slot(other), index)).sort((a, b) => a - b);
+    lines.push(`${en ? 'Quartet' : 'Tứ quý'} ${rank} · ${positions.map(position => `#${position}`).join(' · ')}`);
   }
-  if (fields.has('colorsAbove')) lines.push(counts('↑', cards.slice(0, index)));
-  if (fields.has('colorsBelow')) lines.push(counts('↓', cards.slice(index + 1)));
+  if (fields.has('colorsAbove')) lines.push(counts('↑', cards.slice(0, index + 1)));
+  if (fields.has('colorsBelow')) lines.push(counts('↓', cards.slice(index)));
   return lines.join('\n');
 }
 

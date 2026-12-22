@@ -2,11 +2,11 @@ import { aceFourShape, alignedCornerMotion, cardCornerPose, createCardCapture, c
 import { cardRotation, cardTopShear, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=69';
 import { cardIndexShapes } from './assistant-card-shapes.mjs?v=40';
 import { choosePacketFace } from './assistant-packet.mjs?v=42';
-import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=70';
+import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=71';
 import { cameraContentRegion, cameraDetailRegion, cameraScanSize, createCameraRegionTracker, enableContinuousFocus,
   isFullHd, previewFrameBounds, previewRegionBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=63';
 import { brightenCardShadows, cardFrameLuminance, localCardBackground, sharpenCardFrame, sourceSuitContrast } from './assistant-detail.mjs?v=57';
-import { createPerformanceView } from './assistant-perform.mjs?v=70';
+import { createPerformanceView } from './assistant-perform.mjs?v=71';
 import { library } from './stack-library.mjs';
 import { stackModel } from './drills.mjs?v=33';
 

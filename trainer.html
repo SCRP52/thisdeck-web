@@ -249,10 +249,10 @@
               <label><input type="checkbox" value="position" checked><span data-en="Stack position">Vị trí trong stack</span></label>
               <label><input type="checkbox" value="previous" checked><span data-en="Previous card">Lá trước</span></label>
               <label><input type="checkbox" value="next" checked><span data-en="Next card">Lá sau</span></label>
-              <label><input type="checkbox" value="quartets"><span data-en="Complete quartets above">Tứ quý nằm trọn phía trên</span></label>
-              <label><input type="checkbox" value="sameRank"><span data-en="Positions of the other three of this rank">Vị trí ba lá cùng hạng</span></label>
-              <label><input type="checkbox" value="colorsAbove"><span data-en="Red and black counts above">Số lá đỏ và đen phía trên</span></label>
-              <label><input type="checkbox" value="colorsBelow"><span data-en="Red and black counts below">Số lá đỏ và đen phía dưới</span></label>
+              <label><input type="checkbox" value="quartets"><span data-en="Quartet after the cut (scanned card at #1)">Tứ quý sau khi cắt (lá quét ở #1)</span></label>
+              <label><input type="checkbox" value="sameRank"><span data-en="Original stack positions of the other three of this rank">Vị trí gốc của ba lá cùng hạng</span></label>
+              <label><input type="checkbox" value="colorsAbove"><span data-en="Red and black from the top through the scanned card">Đếm đỏ/đen từ đầu đến hết lá quét</span></label>
+              <label><input type="checkbox" value="colorsBelow"><span data-en="Red and black from the scanned card through the bottom">Đếm đỏ/đen từ lá quét đến đáy</span></label>
             </fieldset>
             <button type="button" class="primary assistant-start" id="perform-start" data-en="Start performance">Bắt đầu biểu diễn</button>
             <p class="hint" id="perform-camera-note" role="status"></p>
@@ -314,6 +314,6 @@
   </main>
   <script src="./vendor/ocrad/ocrad.js" defer></script>
   <script type="module" src="./trainer.mjs?v=70"></script>
-  <script type="module" src="./assistant-scan.mjs?v=70"></script>
+  <script type="module" src="./assistant-scan.mjs?v=71"></script>
 </body>
 </html>
