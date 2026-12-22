@@ -2,7 +2,7 @@ import { aceFourShape, alignedCornerMotion, cardCornerPose, createCardCapture, c
 import { cardRotation, cardTopShear, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=69';
 import { cardIndexShapes } from './assistant-card-shapes.mjs?v=40';
 import { choosePacketFace } from './assistant-packet.mjs?v=42';
-import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=72';
+import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=73';
 import { cameraContentRegion, cameraDetailRegion, cameraScanSize, createCameraRegionTracker, enableContinuousFocus,
   isFullHd, previewFrameBounds, previewRegionBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=63';
 import { brightenCardShadows, cardFrameLuminance, localCardBackground, sharpenCardFrame, sourceSuitContrast } from './assistant-detail.mjs?v=57';
@@ -517,80 +517,107 @@ function readRedIndexWithWeakEdges(width, corner) {
   return { rank, suit, mirrored, score, suitScore, recoveredRedIndex: true };
 }
 
-function readPacketCorners(corners, gray, width, height, mode, source) {
+function rankInkContrast(corner, { gray, width, height }) {
+  return sourceSuitContrast(gray, width, height, { suit: corner.rank, rotation: corner.rotation });
+}
+
+function cornerReading(corner, card, contrast, recoveryPenalty = 0) {
+  const reading = {
+    card,
+    corner: { ...corner, mirrored: card.mirrored },
+    score: corner.quality + card.score * .45 - recoveryPenalty,
+    contrast,
+  };
+  if (recoveryPenalty) reading.corrected = true;
+  return reading;
+}
+
+function readPrimaryCorners(corners, frame, mode) {
+  const { gray, width, height } = frame;
   const reads = [];
   for (const corner of corners) {
     const contrast = mode ? sourceSuitContrast(gray, width, height, corner) : null;
     if (contrast !== null && contrast < (mode === 'sharpness' ? .45 : .32)) continue;
-    const rankContrast = mode === 'contrast' || contrast >= .65
-      ? sourceSuitContrast(gray, width, height, { suit: corner.rank, rotation: corner.rotation }) : 0;
+    const rankContrast = mode === 'contrast' || contrast >= .65 ? rankInkContrast(corner, frame) : 0;
     if (mode === 'contrast' && rankContrast < .32) continue;
     // On a well-defined card corner, contrast and a clear rank can corroborate closely scored suits.
-    const supported = contrast >= .65 && !corner.partial && Math.min(corner.leftEdge, corner.rightEdge) <= .12 &&
+    const side = Math.min(corner.leftEdge, corner.rightEdge);
+    const supported = contrast >= .65 && !corner.partial && side <= .12 &&
       corner.upperEdge <= .55 && rankContrast >= .60;
     const clearContrast = mode === 'contrast' && contrast >= .60 && rankContrast >= .60 &&
-      Math.min(corner.leftEdge, corner.rightEdge) <= .20 && corner.upperEdge <= .55;
+      side <= .20 && corner.upperEdge <= .55;
     const card = readCorner(width, corner, supported, clearContrast);
     if (!card || (mode && Math.min(card.score, card.suitScore) < (card.supported ? .70 : .72))) continue;
-    const score = corner.quality + card.score * .45;
-    reads.push({ card, corner: { ...corner, mirrored: card.mirrored }, score, contrast });
+    reads.push(cornerReading(corner, card, contrast));
   }
-  if (!reads.length) {
-    for (const [index, corner] of corners.slice(0, 3).entries()) {
-      const side = Math.min(corner.leftEdge, corner.rightEdge);
-      if (Math.min(side, corner.upperEdge) > .4 ||
-        corner.rank.h < 14 || corner.rank.red !== corner.suit.red) continue;
-      const contrast = sourceSuitContrast(gray, width, height, corner);
-      const rankContrast = sourceSuitContrast(gray, width, height, { suit: corner.rank, rotation: corner.rotation });
-      if (Math.min(contrast, rankContrast) < .56) continue;
-      // A finger or artwork can look like a side edge on a reflected camera feed.
-      const mirror = side > .15 && side <= .4 && corner.upperEdge > .6
-        ? readCorner(width, corner, false, false, true) : null;
-      const neutral = !mirror && !corner.partial && side <= .20 &&
-        hasNeutralInk(corner.rank, source) && hasNeutralInk(corner.suit, source)
-        ? readCorner(width, corner, false, false, false, true) : null;
-      // The card plane can compress one dimension even when its index is in focus.
-      const card = mirror ?? neutral ?? (index < 2 && Math.min(side, corner.upperEdge) <= .28
-        ? readTiltedCorner(width, height, gray, corner) : null);
-      if (card) reads.push({ card, corner: { ...corner, mirrored: card.mirrored },
-        score: corner.quality + card.score * .45 - .04, contrast, corrected: true });
-    }
+  return reads;
+}
+
+function recoverCornerGeometry(corners, frame) {
+  const { gray, width, height, source } = frame;
+  const reads = [];
+  for (const [index, corner] of corners.slice(0, 3).entries()) {
+    const side = Math.min(corner.leftEdge, corner.rightEdge);
+    if (Math.min(side, corner.upperEdge) > .4 ||
+      corner.rank.h < 14 || corner.rank.red !== corner.suit.red) continue;
+    const contrast = sourceSuitContrast(gray, width, height, corner);
+    if (Math.min(contrast, rankInkContrast(corner, frame)) < .56) continue;
+    // A finger or artwork can look like a side edge on a reflected camera feed.
+    const mirror = side > .15 && side <= .4 && corner.upperEdge > .6
+      ? readCorner(width, corner, false, false, true) : null;
+    const neutral = !mirror && !corner.partial && side <= .20 &&
+      hasNeutralInk(corner.rank, source) && hasNeutralInk(corner.suit, source)
+      ? readCorner(width, corner, false, false, false, true) : null;
+    // The card plane can compress one dimension even when its index is in focus.
+    const card = mirror ?? neutral ?? (index < 2 && Math.min(side, corner.upperEdge) <= .28
+      ? readTiltedCorner(width, height, gray, corner) : null);
+    if (card) reads.push(cornerReading(corner, card, contrast, .04));
   }
-  if (!reads.length && mode && mode !== 'sharpness') {
-    const verifiedReads = [];
-    for (const [index, corner] of corners.slice(0, 6).entries()) {
-      const side = Math.min(corner.leftEdge, corner.rightEdge);
-      if (corner.partial || corner.rank.double || corner.rank.h < 17 || side > .76 ||
-        corner.rank.red || corner.suit.red) continue;
-      const contrast = sourceSuitContrast(gray, width, height, corner);
-      const rankContrast = sourceSuitContrast(gray, width, height, { suit: corner.rank, rotation: corner.rotation });
-      const usual = index < 3 && side <= .51 && Math.min(contrast, rankContrast) >= .79 &&
-        hasNeutralInk(corner.rank, source) && hasNeutralInk(corner.suit, source);
-      if (!usual && (typeof window.OCRAD !== 'function' || contrast < .78 || rankContrast < .63 ||
-        !hasNeutralInk(corner.rank, source, true) || !hasNeutralInk(corner.suit, source, true))) continue;
-      const card = readShadowedBlackIndex(width, corner, !usual);
-      if (card) {
-        const results = usual ? reads : verifiedReads;
-        results.push({ card, corner: { ...corner, mirrored: card.mirrored },
-          score: corner.quality + card.score * .45 - .08, contrast, corrected: true });
-      }
-    }
-    if (!reads.length) reads.push(...verifiedReads);
+  return reads;
+}
+
+function recoverBlackCorners(corners, frame) {
+  const { gray, width, height, source } = frame;
+  const reads = [], verifiedReads = [];
+  for (const [index, corner] of corners.slice(0, 6).entries()) {
+    const side = Math.min(corner.leftEdge, corner.rightEdge);
+    if (corner.partial || corner.rank.double || corner.rank.h < 17 || side > .76 ||
+      corner.rank.red || corner.suit.red) continue;
+    const contrast = sourceSuitContrast(gray, width, height, corner);
+    const rankContrast = rankInkContrast(corner, frame);
+    const usual = index < 3 && side <= .51 && Math.min(contrast, rankContrast) >= .79 &&
+      hasNeutralInk(corner.rank, source) && hasNeutralInk(corner.suit, source);
+    if (!usual && (typeof window.OCRAD !== 'function' || contrast < .78 || rankContrast < .63 ||
+      !hasNeutralInk(corner.rank, source, true) || !hasNeutralInk(corner.suit, source, true))) continue;
+    const card = readShadowedBlackIndex(width, corner, !usual);
+    if (card) (usual ? reads : verifiedReads).push(cornerReading(corner, card, contrast, .08));
   }
+  return reads.length ? reads : verifiedReads;
+}
+
+function recoverRedCorners(corners, frame) {
+  const { gray, width, height } = frame;
+  const reads = [];
+  // When the background erases the paper edge, require agreement across alignments and OCR.
+  for (const corner of corners.slice(0, 6)) {
+    if (corner.partial || corner.rank.double || corner.rank.h < 18 || !corner.rank.red || !corner.suit.red ||
+      corner.upperEdge <= .6 || Math.min(corner.leftEdge, corner.rightEdge) <= .30) continue;
+    const contrast = sourceSuitContrast(gray, width, height, corner);
+    if (rankInkContrast(corner, frame) < .50 || contrast < .60) continue;
+    const card = readRedIndexWithWeakEdges(width, corner);
+    if (card) reads.push(cornerReading(corner, card, contrast, .08));
+  }
+  return reads;
+}
+
+function readPacketCorners(corners, gray, width, height, mode, source) {
+  const frame = { gray, width, height, source };
+  let reads = readPrimaryCorners(corners, frame, mode);
+  if (!reads.length) reads = recoverCornerGeometry(corners, frame);
+  if (!reads.length && mode && mode !== 'sharpness') reads = recoverBlackCorners(corners, frame);
   if (!reads.length && typeof window.OCRAD === 'function' &&
     (mode === 'contrast' || mode === 'lighting' || mode === 'lighting+sharpness')) {
-    // A bright surface behind the card can erase the paper edge from the detector's light mask.
-    // In that case require the same red index in independently aligned views and an OCR match.
-    for (const corner of corners.slice(0, 6)) {
-      if (corner.partial || corner.rank.double || corner.rank.h < 18 || !corner.rank.red || !corner.suit.red ||
-        corner.upperEdge <= .6 || Math.min(corner.leftEdge, corner.rightEdge) <= .30) continue;
-      const contrast = sourceSuitContrast(gray, width, height, corner);
-      const rankContrast = sourceSuitContrast(gray, width, height, { suit: corner.rank, rotation: corner.rotation });
-      if (rankContrast < .50 || contrast < .60) continue;
-      const card = readRedIndexWithWeakEdges(width, corner);
-      if (card) reads.push({ card, corner: { ...corner, mirrored: card.mirrored },
-        score: corner.quality + card.score * .45 - .08, contrast, corrected: true });
-    }
+    reads = recoverRedCorners(corners, frame);
   }
   return { ...choosePacketFace(reads, { gray, width, height }), candidates: reads.length, corners: corners.length,
     diagnosticCorner: corners[0] };
