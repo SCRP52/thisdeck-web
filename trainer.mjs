@@ -44,6 +44,7 @@ let order;
 let model;
 let progress;
 let view = 'home';
+let assistantPage = '';
 let studyStyle = 'flip';
 let studyIndex = 1;
 let flipped = false;
@@ -210,6 +211,7 @@ function mountControl(id, destination) {
 
 function trainerRoute(stage) {
   if (view === 'learn') return `#learn/${studyStyle}`;
+  if (view === 'assistant' && assistantPage) return `#assistant/${assistantPage}`;
   if (view !== 'practice') return `#${view}`;
   if (!selectedDrill) return `#practice/${level}`;
   return ['#practice', level, selectedDrill, mode, stage].filter(Boolean).join('/');
@@ -230,6 +232,7 @@ function readTrainerRoute() {
   run = null;
   $('trial-review').open = false;
   view = ['learn', 'practice', 'assistant', 'settings'].includes(section) ? section : 'home';
+  assistantPage = view === 'assistant' && ['perform', 'test'].includes(nextLevel) ? nextLevel : '';
   if (view === 'practice') {
     level = nextLevel === 'advanced' || nextLevel === 'beyond' ? nextLevel : 'basic';
     mode = nextMode === 'trial' ? 'trial' : 'train';
@@ -260,10 +263,14 @@ function renderSetup() {
   const configuring = practice && selectedDrill && !locked && !run;
   document.documentElement.classList.toggle('trainer-playing', Boolean(practice && run && !run.finished));
   for (const screen of ['home', 'learn', 'practice', 'assistant', 'settings']) $(screen).hidden = view !== screen;
+  $('assistant-menu').hidden = Boolean(assistantPage);
+  $('assistant-perform-setup').hidden = assistantPage !== 'perform';
+  $('assistant-test-setup').hidden = assistantPage !== 'test';
   $('trainer-back').hidden = view === 'home' || Boolean(practice && run);
-  $('trainer-back').href = view === 'settings' ? settingsBack : configuring ? `#practice/${level}` : '#home';
+  $('trainer-back').href = view === 'settings' ? settingsBack : configuring ? `#practice/${level}` : assistantPage ? '#assistant' : '#home';
   $('settings-link').hidden = view === 'settings' || Boolean(practice && run);
-  mountControl('stack-control', view === 'learn' ? $('learn-stack') : configuring ? $('practice-stack') : $('settings-stack'));
+  mountControl('stack-control', view === 'learn' ? $('learn-stack') : configuring ? $('practice-stack') :
+    assistantPage === 'perform' ? $('perform-stack') : $('settings-stack'));
   const rangeHost = locked ? 'practice-gate-range' : configuring && level === 'basic' ? 'practice-range' : 'learn-range';
   mountControl('range-field', $(rangeHost));
   $('practice-directory').hidden = Boolean(!locked && (selectedDrill || run));

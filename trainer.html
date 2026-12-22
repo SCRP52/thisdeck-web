@@ -7,7 +7,7 @@
   <title>Stack Trainer</title>
   <link rel="icon" type="image/png" href="./assets/stack-trainer-logo.png">
   <link rel="stylesheet" href="./app.css?v=36">
-  <link rel="stylesheet" href="./trainer.css?v=66">
+  <link rel="stylesheet" href="./trainer.css?v=70">
 </head>
 <body class="trainer-page">
   <header class="header trainer-header">
@@ -231,6 +231,36 @@
       <section id="assistant" class="panel trainer-screen assistant-screen" hidden aria-labelledby="assistant-title">
         <div id="assistant-setup">
           <h1 class="trainer-title" id="assistant-title">Assistant</h1>
+          <nav class="trainer-menu assistant-menu" id="assistant-menu" aria-label="Assistant">
+            <a class="panel trainer-menu-item" href="#assistant/perform"><span class="menu-label">Perform</span><span aria-hidden="true">→</span></a>
+            <a class="panel trainer-menu-item" href="#assistant/test"><span class="menu-label">Test</span><span aria-hidden="true">→</span></a>
+          </nav>
+          <div id="assistant-perform-setup" hidden>
+            <h2>Perform</h2>
+            <div id="perform-stack"></div>
+            <label for="perform-orientation" data-en="Screen orientation">Chiều màn hình</label>
+            <select id="perform-orientation">
+              <option value="portrait" data-en="Portrait">Dọc</option>
+              <option value="landscape" data-en="Landscape">Ngang</option>
+            </select>
+            <fieldset class="perform-fields" id="perform-fields">
+              <legend data-en="Show on tap">Hiện khi chạm</legend>
+              <label><input type="checkbox" value="card" checked><span data-en="Scanned card">Lá vừa đọc</span></label>
+              <label><input type="checkbox" value="position" checked><span data-en="Stack position">Vị trí trong stack</span></label>
+              <label><input type="checkbox" value="previous" checked><span data-en="Previous card">Lá trước</span></label>
+              <label><input type="checkbox" value="next" checked><span data-en="Next card">Lá sau</span></label>
+              <label><input type="checkbox" value="quartets"><span data-en="Complete quartets above">Tứ quý nằm trọn phía trên</span></label>
+              <label><input type="checkbox" value="sameRank"><span data-en="Positions of the other three of this rank">Vị trí ba lá cùng hạng</span></label>
+              <label><input type="checkbox" value="colorsAbove"><span data-en="Red and black counts above">Số lá đỏ và đen phía trên</span></label>
+              <label><input type="checkbox" value="colorsBelow"><span data-en="Red and black counts below">Số lá đỏ và đen phía dưới</span></label>
+            </fieldset>
+            <button type="button" class="primary assistant-start" id="perform-start" data-en="Start performance">Bắt đầu biểu diễn</button>
+            <p class="hint" id="perform-camera-note" role="status"></p>
+            <p class="hint" data-en="Tap to show the last confirmed card's information. Press and hold to exit.">Chạm để xem thông tin của lá chốt gần nhất. Nhấn giữ để thoát.</p>
+            <p class="hint" data-en="Corner dot: gray is scanning, amber is tentative, white is recently confirmed.">Chấm góc báo trạng thái quét. Xám đang quét, vàng đọc tạm, trắng vừa chốt.</p>
+          </div>
+          <div id="assistant-test-setup" hidden>
+          <h2>Test</h2>
           <p class="muted assistant-intro" data-en="Local card scan. Only the rank and suit corner is analyzed.">Quét lá ngay trên máy. Chỉ đọc hạng và chất ở góc bài.</p>
           <label for="assistant-orientation" data-en="Screen orientation">Chiều màn hình</label>
           <select id="assistant-orientation">
@@ -249,6 +279,7 @@
             </div>
             <button type="button" id="assistant-log-download" class="secondary" disabled data-en="Download scan log">Tải nhật ký</button>
           </details>
+          </div>
         </div>
         <div id="assistant-live" hidden>
           <div id="assistant-preview" class="assistant-preview">
@@ -257,6 +288,12 @@
             <div id="assistant-read-guide" class="assistant-read-guide" aria-hidden="true" hidden></div>
           </div>
           <canvas id="assistant-frame" hidden></canvas>
+          <div id="perform-live" hidden>
+            <div id="perform-surface">
+              <span id="perform-indicator" data-state="scanning" aria-hidden="true"></span>
+              <output id="perform-output" hidden></output>
+            </div>
+          </div>
           <div class="assistant-live-controls">
             <div>
               <p id="assistant-scan-status" class="assistant-scan-status" role="status" aria-live="polite">Đang quét</p>
@@ -276,7 +313,7 @@
       </section>
   </main>
   <script src="./vendor/ocrad/ocrad.js" defer></script>
-  <script type="module" src="./trainer.mjs?v=44"></script>
-  <script type="module" src="./assistant-scan.mjs?v=69"></script>
+  <script type="module" src="./trainer.mjs?v=70"></script>
+  <script type="module" src="./assistant-scan.mjs?v=70"></script>
 </body>
 </html>

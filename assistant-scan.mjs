@@ -2,10 +2,13 @@ import { aceFourShape, alignedCornerMotion, cardCornerPose, createCardCapture, c
 import { cardRotation, cardTopShear, findCardCorners, projectGlyph } from './assistant-corners.mjs?v=69';
 import { cardIndexShapes } from './assistant-card-shapes.mjs?v=40';
 import { choosePacketFace } from './assistant-packet.mjs?v=42';
-import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=69';
+import { createScanArchive, createScanLog } from './assistant-diagnostics.mjs?v=70';
 import { cameraContentRegion, cameraDetailRegion, cameraScanSize, createCameraRegionTracker, enableContinuousFocus,
   isFullHd, previewFrameBounds, previewRegionBounds, requireFullHd, watchVideoFrames } from './assistant-camera.mjs?v=63';
 import { brightenCardShadows, cardFrameLuminance, localCardBackground, sharpenCardFrame, sourceSuitContrast } from './assistant-detail.mjs?v=57';
+import { createPerformanceView } from './assistant-perform.mjs?v=70';
+import { library } from './stack-library.mjs';
+import { stackModel } from './drills.mjs?v=33';
 
 const $ = id => document.getElementById(id);
 const capture = $('assistant-frame');
@@ -17,6 +20,8 @@ const lastRead = $('assistant-last-read');
 const pendingRead = $('assistant-pending-read');
 const rankResult = $('assistant-rank-result');
 const suitResult = $('assistant-suit-result');
+const performanceView = $('perform-live') && createPerformanceView($('perform-live'), $('perform-surface'),
+  $('perform-output'), $('perform-indicator'), () => stopTracks('hold-exit'));
 const scanArchive = createScanArchive();
 const ocrCrop = document.createElement('canvas');
 const cameraProbe = document.createElement('canvas');
@@ -58,6 +63,8 @@ const recoveryPasses = ['lighting', 'sharpness', 'lighting+sharpness'];
 const recoverVisibleCorner = ['lighting', 'lighting+sharpness', 'sharpness'];
 let cameraFrames;
 let scanning = false;
+let scanRoute;
+let performing = false;
 const previousScanPixels = new Map();
 
 function isEnglish() { try { return localStorage.getItem('stack-converter-language') === 'en'; } catch { return false; } }
@@ -765,6 +772,7 @@ function renderCard(now, reading = null, tentative = false) {
   const card = reading?.card ?? last;
   const sameCard = card && last?.rank === card.rank && last.suit === card.suit;
   const pending = tentative && !sameCard;
+  performanceView?.status(pending ? 'tentative' : last ? 'confirmed' : 'scanning');
   const name = card ? card.rank + suitSymbols[card.suit] : '';
   if (cardResult.textContent !== name) cardResult.textContent = name;
   pendingRead.hidden = !pending;
@@ -846,17 +854,20 @@ function stopTracks(reason) {
   try { screen.orientation?.unlock(); } catch {}
   cardCapture.reset();
   cardMemory.reset();
+  performanceView?.stop();
   renderCard(performance.now());
   previousScanPixels.clear();
   videoSize = undefined;
   previewBounds = undefined;
   guide.hidden = true;
-  document.body.classList.remove('assistant-scanning');
+  document.body.classList.remove('assistant-scanning', 'assistant-performing');
   if (originalThemeColor !== undefined) document.querySelector('meta[name="theme-color"]').content = originalThemeColor;
   originalThemeColor = undefined;
   $('assistant-live').hidden = true;
   $('assistant-setup').hidden = false;
   $('assistant-start').disabled = false;
+  if ($('perform-start')) $('perform-start').disabled = !selectedPerformanceFields().size;
+  performing = false;
   refreshLogOptions(scanLog?.id);
 }
 
@@ -889,6 +900,7 @@ function cameraError(session, stage, error) {
   if (session !== runNumber) return;
   const code = error.name ?? 'Error';
   scanLog.event('camera.error', { stage, code, constraint: error.constraint });
+  const note = $(performing ? 'perform-camera-note' : 'assistant-camera-note');
   stopTracks(code);
   const messages = {
     CameraUnavailable: ['Trình duyệt này không mở được camera. Hãy mở trang trực tiếp trong trình duyệt.', 'Camera access is unavailable. Open this page in your browser.'],
@@ -902,17 +914,35 @@ function cameraError(session, stage, error) {
     TrackEnded: ['Camera đã ngắt. Bấm Bắt đầu quét để kết nối lại.', 'The camera disconnected. Start scanning to reconnect.'],
   };
   const message = messages[code] ?? ['Không mở được hình từ camera. Bạn có thể tải nhật ký để kiểm tra.', 'Could not start camera video. Download the scan log to diagnose it.'];
-  $('assistant-camera-note').textContent = text(...message);
+  note.textContent = text(...message);
 }
 
-async function start() {
+function selectedPerformanceFields() {
+  return new Set([...$('perform-fields').querySelectorAll('input:checked')].map(box => box.value));
+}
+
+async function start(event) {
   if (scanning) return;
+  const perform = event.currentTarget.id === 'perform-start';
+  const orientation = $(perform ? 'perform-orientation' : 'assistant-orientation').value;
+  const note = $(perform ? 'perform-camera-note' : 'assistant-camera-note');
+  let performanceSettings;
+  if (perform) {
+    const stack = library().find(entry => entry.id === $('active-stack').value);
+    if (!stack) {
+      note.textContent = text('Chọn một stack trong thư viện để biểu diễn.', 'Choose a stack from the library.');
+      return;
+    }
+    const fields = selectedPerformanceFields();
+    if (!fields.size) return;
+    performanceSettings = { orientation, fields, model: stackModel(stack.cards) };
+  }
   const session = ++runNumber;
-  const orientation = $('assistant-orientation').value;
   const video = $('assistant-video');
   scanLog = createScanLog({ archive: scanArchive });
   scanLog.event('session.start', {
     orientation,
+    mode: perform ? 'perform' : 'test',
     minimumResolution: '1920 × 1080',
     secureContext: window.isSecureContext,
     embedded: self !== top,
@@ -921,20 +951,24 @@ async function start() {
   });
   scanLog.checkpoint(true);
   scanning = true;
+  performing = perform;
+  scanRoute = location.hash;
   phaseKey = '';
   unreadableSince = undefined;
   firstFrameSeen = false;
   ownedFullscreen = false;
-  $('assistant-start').disabled = true;
+  event.currentTarget.disabled = true;
   const themeColor = document.querySelector('meta[name="theme-color"]');
   originalThemeColor = themeColor.content;
   themeColor.content = '#000000';
   document.body.classList.add('assistant-scanning');
+  document.body.classList.toggle('assistant-performing', performing);
   $('assistant-setup').hidden = true;
   renderSymbols(null);
   $('assistant-live').hidden = false;
+  if (performing) performanceView.start(performanceSettings);
   renderCard(performance.now());
-  $('assistant-camera-note').textContent = '';
+  note.textContent = '';
   updateStatus('Đang mở camera…', 'Opening camera…');
   if (!navigator.mediaDevices?.getUserMedia) {
     cameraError(session, 'permission', { name: 'CameraUnavailable' });
@@ -1014,6 +1048,7 @@ function processTrackedCard(video, now) {
   const confirmed = cardCapture.observe(offset, now);
   if (confirmed) {
     cardMemory.remember(confirmed.card, now);
+    performanceView?.remember(confirmed.card.rank + confirmed.card.suit);
     renderCard(now, confirmed);
     const { card, bounds } = confirmed;
     scanPhase('recognized', { scope: 'corner', card: card.rank + card.suit, rankRead: card.rank, suitRead: card.suit,
@@ -1155,6 +1190,8 @@ function downloadLog() {
 }
 
 $('assistant-start').addEventListener('click', start);
+$('perform-start')?.addEventListener('click', start);
+$('perform-fields')?.addEventListener('change', () => { $('perform-start').disabled = !selectedPerformanceFields().size; });
 $('assistant-stop').addEventListener('click', () => stopTracks('user'));
 $('assistant-log-download')?.addEventListener('click', downloadLog);
 $('assistant-log-panel')?.addEventListener('toggle', () => refreshLogOptions());
@@ -1169,9 +1206,15 @@ document.addEventListener('fullscreenchange', () => {
 document.addEventListener('visibilitychange', () => {
   if (!scanning) return;
   scanLog?.event('screen.visibility', { state: document.visibilityState });
-  if (document.visibilityState === 'hidden') scanLog?.checkpoint(true);
+  if (document.visibilityState === 'hidden') {
+    performanceView?.suspend();
+    scanLog?.checkpoint(true);
+  }
   if (document.visibilityState === 'visible' && stream) void requestWakeLock(runNumber);
 });
-window.addEventListener('hashchange', () => { if (!location.hash.startsWith('#assistant')) stopTracks('navigation'); });
+document.addEventListener('keydown', event => {
+  if (performing && event.key === 'Escape') stopTracks('escape');
+});
+window.addEventListener('hashchange', () => { if (location.hash !== scanRoute) stopTracks('navigation'); });
 window.addEventListener('pagehide', () => stopTracks('pagehide'));
 
